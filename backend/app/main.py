@@ -7,6 +7,8 @@ Run locally from the ``backend`` folder with:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.cookies import CSRF_HEADER_NAME
+from app.api.errors import register_exception_handlers
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
@@ -28,8 +30,9 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Content-Type", CSRF_HEADER_NAME],
     )
+    register_exception_handlers(application)
     application.include_router(api_router)
     return application
 

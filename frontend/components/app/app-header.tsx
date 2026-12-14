@@ -1,0 +1,94 @@
+"use client";
+
+import { LayoutDashboard, LogOut, UserRound } from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useState } from "react";
+
+import { useAuth } from "@/components/auth/auth-provider";
+import { Logo } from "@/components/brand/logo";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
+
+const NAV_ITEMS = [
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/profile", label: "Profile", icon: UserRound },
+] as const;
+
+export function AppHeader() {
+  const pathname = usePathname();
+  const { user, logout } = useAuth();
+  const [signingOut, setSigningOut] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleLogout() {
+    setSigningOut(true);
+    setError(null);
+    try {
+      await logout();
+    } catch {
+      setError("Sign-out failed. Please try again.");
+      setSigningOut(false);
+    }
+  }
+
+  return (
+    <header className="sticky top-0 z-10 border-b border-slate-200/80 bg-white/85 backdrop-blur">
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="flex items-center gap-6">
+          <Logo href="/dashboard" />
+          <nav aria-label="Main" className="hidden items-center gap-1 sm:flex">
+            {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+              const active = pathname === href;
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                    active
+                      ? "bg-blue-50 text-blue-700"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                  )}
+                >
+                  <Icon className="size-4" aria-hidden />
+                  {label}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+        <div className="flex items-center gap-3">
+          {error && (
+            <span role="alert" className="hidden text-xs font-medium text-red-600 md:inline">
+              {error}
+            </span>
+          )}
+          <span className="hidden max-w-48 truncate text-sm text-slate-500 md:inline">
+            {user.email}
+          </span>
+          <Button variant="secondary" onClick={handleLogout} loading={signingOut} className="h-9">
+            {!signingOut && <LogOut className="size-4" aria-hidden />}
+            Sign out
+          </Button>
+        </div>
+      </div>
+      <nav aria-label="Main mobile" className="flex gap-1 border-t border-slate-100 px-4 py-2 sm:hidden">
+        {NAV_ITEMS.map(({ href, label }) => (
+          <Link
+            key={href}
+            href={href}
+            aria-current={pathname === href ? "page" : undefined}
+            className={cn(
+              "flex-1 rounded-lg px-3 py-2 text-center text-sm font-medium",
+              pathname === href ? "bg-blue-50 text-blue-700" : "text-slate-600",
+            )}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+    </header>
+  );
+}

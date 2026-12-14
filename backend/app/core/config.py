@@ -40,10 +40,13 @@ class Settings(BaseSettings):
     )
     redis_url: str = Field(default="redis://localhost:6379/0")
 
-    # Authentication (used from Phase 2 onwards)
+    # Authentication
     jwt_secret_key: str = Field(..., min_length=32)
-    jwt_algorithm: str = "HS256"
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     access_token_expire_minutes: int = Field(default=60, ge=5, le=60 * 24 * 7)
+    # Secure cookies are only sent over HTTPS. Set COOKIE_SECURE=false for plain-HTTP local development.
+    cookie_secure: bool = True
+    cookie_samesite: Literal["lax", "strict"] = "lax"
 
     # Comma-separated list of browser origins allowed to call the API
     cors_origins: str = "http://localhost:3000"
