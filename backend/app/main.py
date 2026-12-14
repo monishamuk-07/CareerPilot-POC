@@ -49,6 +49,13 @@ def create_app() -> FastAPI:
         max_file_bytes=MANUAL_JOB_MAX_BODY_BYTES,
         too_large_message="The job description is too long.",
     )
+    # Pasted job descriptions for ATS analysis: at most ATS_JD_MAX_CHARS characters of text.
+    application.add_middleware(
+        UploadSizeLimitMiddleware,
+        path="/api/v1/ats/analyze",
+        max_file_bytes=settings.ats_jd_max_chars * 4 + 16 * 1024,
+        too_large_message="The job description is too long.",
+    )
     register_exception_handlers(application)
     application.include_router(api_router)
     return application

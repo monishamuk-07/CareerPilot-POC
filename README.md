@@ -2,12 +2,13 @@
 
 AI-powered job discovery, resume intelligence, and career management platform.
 
-> **Status: Phase 5 (job matching) implemented.** Users can register, sign in,
+> **Status: Phase 6 (ATS resume analyzer) implemented.** Users can register, sign in,
 > upload a PDF or DOCX resume and review the structured candidate profile extracted from it,
 > browse and filter jobs ingested from official job APIs (Greenhouse, Lever, Adzuna, Jooble),
-> add job descriptions they found elsewhere, and see jobs ranked against their profile with
-> an explained relevance score. ATS analysis, tailoring, and the application tracker are
-> planned for later phases.
+> add job descriptions they found elsewhere, see jobs ranked against their profile with
+> an explained relevance score, and check a resume against a saved job or a pasted job
+> description with an explained ATS compatibility estimate and a PDF report. Tailoring and
+> the application tracker are planned for later phases.
 
 ## Repository layout
 
@@ -236,8 +237,8 @@ The suite has three kinds of tests:
 
 | Kind | Files | Needs |
 |---|---|---|
-| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py` | Nothing |
-| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
+| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py`, `test_ats_scoring.py`, `test_ats_jd_analysis.py`, `test_ats_structure_and_suggestions.py` | Nothing |
+| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_ats_api.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
 | PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py`, `test_matching_pipeline.py` (pgvector search) | A live PostgreSQL with pgvector |
 
 No test calls a real LLM or needs Redis. LLM answers come from a fake provider
@@ -269,7 +270,7 @@ Remove-Item Env:TEST_DATABASE_URL
 cd frontend
 npx tsc --noEmit
 npm run lint
-npm test          # Vitest + Testing Library (jsdom): match formatting, cards, dashboard states
+npm test          # Vitest + Testing Library (jsdom): match and ATS formatting, components, page states
 npm run build
 ```
 
@@ -665,6 +666,119 @@ python -m app.cli embed-jobs                  # embed all new or changed active 
 python -m app.cli match-user you@example.com  # run matching for one user now
 ```
 
+## ATS analyzer architecture
+
+The ATS analyzer compares one of your resumes with a job description and explains how well the
+resume's **text** covers it. The result is an **ATS compatibility estimate**: CareerPilot's own,
+transparent assessment. It is not the score of any employer's applicant tracking system, and a
+high estimate does not guarantee an interview or a job.
+
+```
+POST /ats/analyze (resume + saved job, or resume + pasted description)
+   │  ownership and visibility checks, description length and sanity checks,
+   │  resume must be processed (or text-only, see below); one active analysis
+   │  per resume + description (a duplicate request returns the same one)
+   ▼
+ats_analyses row (queued) ──► Celery task careerpilot.ats.analyze (or inline in development)
+   │
+   ├─ job description analysis: rules first (Phase 4 section splitter and skill vocabulary)
+   │     └─ optional AI enrichment: every added term must be quoted from the description
+   ├─ resume facts: extracted text + the Phase 3 structured extraction (contact details redacted
+   │     before anything is sent to an LLM)
+   ├─ structure checks (text-level only)
+   ├─ deterministic score (no LLM involved)
+   ├─ rule-based suggestions
+   └─ optional AI suggestions, each checked against the resume text
+   ▼
+ats_score_components, ats_keyword_results, ats_structure_checks, ats_recommendations
+```
+
+Code: `app/ats/` (description analysis, resume facts, structure checks, scoring, suggestions,
+AI step, PDF report), `app/services/ats_runner.py` (background processing),
+`app/services/ats_service.py` (requests, history, staleness, retry), `app/api/routes/ats.py`.
+Frontend: `/ats` (new analysis and history) and `/ats/[analysisId]` (report).
+
+Nothing new was added for parsing or AI: resumes are parsed by Phase 3, skills come from the
+Phase 4 vocabulary, experience from the Phase 5 matcher, and the LLM from the existing provider
+setting (`LLM_PROVIDER`). With `LLM_PROVIDER=disabled` (the default), everything except the two
+optional AI steps still works.
+
+**Text-only resumes.** A resume whose AI extraction did not run (for example
+`llm_not_configured`) but whose text was extracted can still be analysed. Parts that need
+structured data, such as dated experience, are then marked *not assessed*. Scanned or
+image-only resumes cannot be analysed (no OCR).
+
+### ATS scoring
+
+```
+estimate = 0.30 × keywords + 0.25 × skills + 0.20 × experience + 0.15 × relevance + 0.10 × structure
+           (each component 0–100; weights set with ATS_WEIGHT_*, must add up to 1)
+```
+
+| Component | How it is calculated |
+|---|---|
+| Keywords | Share of the job's **required** keywords (recognised skills and domain terms such as HIPAA) found in the resume. If the job has no required section, its preferred keywords, otherwise every skill it mentions. Exact and synonym matches (Postgres → PostgreSQL) get full credit; a keyword that only appears inside a related phrase gets half. Each keyword counts once, so repeating it does not raise the score. |
+| Skills | Strength of evidence for each technical skill: shown in experience or projects 100%, only listed in a skills section 75%, only in the summary 50%. Required skills weigh 80% and preferred 20% when the job has both. |
+| Experience | Dated experience against the job's stated years (Phase 5 rules), 75%, and the stated education level, 25%. |
+| Relevance | For each stated responsibility, the share of its words and skills found in one experience or project entry: ≥ 50% covered, ≥ 25% partly covered (half credit). |
+| Structure | Weighted text checks: contact details, standard section headings, summary, skills, experience, education, dates, empty or very long sections, measurable results, extraction quality and keyword repetition. |
+
+**Missing information never raises the estimate.** A component the job description gives no
+basis for (for example, no years or education stated) is shown as *not assessed* and counts as
+`min(ATS_UNKNOWN_COMPONENT_SCORE, keyword score)`. A stated requirement that cannot be checked
+(for example, years of experience on a text-only resume) counts the same way. Within a
+component each requirement is counted once (keywords are deduplicated by normalised spelling,
+so a skill listed under both required and preferred is counted as required only). Labels:
+strong ≥ 75, good ≥ 60, fair ≥ 40, low below 40.
+
+The score is computed without any LLM and is reproducible. Each analysis stores the resume,
+job description and scoring fingerprints (`scoring_version` covers the weights and the unknown
+score), so a result is shown as **outdated** when the resume, the job, or the scoring settings
+change, or the job is deleted. Outdated results can be run again as a new history entry.
+
+### Suggestions and AI
+
+Rule-based suggestions cover missing keywords, skills that are only listed, uncovered
+responsibilities and structure problems. Their wording is conditional ("if you have genuinely
+used X…; if you have not, do not add it").
+
+When an LLM is configured, two optional steps run, each validated with Pydantic:
+
+1. **Description enrichment** adds requirements the rules missed. Each term must appear
+   verbatim in the description with a quoted line; importance comes from the section the
+   quote is in.
+2. **Suggestions** for rewriting existing content. A suggestion is dropped when it quotes text
+   that is not in the resume, introduces numbers that are not in the resume, or refers to a
+   requirement not in the description. Suggestions that would add a skill or result you have
+   not shown are marked *only if true for you*.
+
+The AI never sees your contact details (they are redacted and your name is replaced) and
+never changes the score. If the LLM fails or times out, the analysis still succeeds with
+rule-based suggestions, and the failure is recorded (`ai.status`).
+
+### ATS data and privacy
+
+- Analyses belong to their user; other users' analyses, resumes and private (manual) jobs
+  are reported as 404.
+- A pasted job description is stored with its analysis so the report can be shown again; it is
+  deleted with the analysis. For saved jobs only a reference and the title are kept.
+- The resume text is not copied into ATS tables. What is stored: the requirement lists
+  extracted from the job, keyword and skill results with the resume section names they were
+  found in, the titles, companies and dates of relevant roles, short quoted bullets in
+  suggestions, and only booleans for the contact-details check (never the email or phone).
+- Logs contain IDs and error codes only, never prompts, resume text or contact details.
+- Deleting a resume deletes its analyses; deleting a job keeps the analyses and marks them
+  outdated.
+
+### ATS background processing
+
+`careerpilot.ats.analyze` runs on the existing Celery worker (no new queue). It claims the
+analysis atomically, so a duplicate delivery does nothing; results are replaced, never
+duplicated. A temporary database error puts the analysis back in the queue with exponential
+backoff (`ATS_TASK_MAX_RETRIES`); permanent problems fail with an error code. An analysis stuck
+in `queued` or `running` for longer than the task time limit is reported as stalled and can be
+retried. With `ATS_PROCESSING_MODE=inline` the API runs it after responding (no Redis needed).
+
 ## API endpoints
 
 All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:8000/docs>.
@@ -702,6 +816,13 @@ All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:800
 | POST | `/matches/refresh` | Yes | Yes | 202 `{run, created, mode}`; an existing active run is returned with `created: false` | 401, 403, 409 profile has no skills or experience, 429, 503 queue unavailable |
 | GET | `/matches/runs/{id}` | Yes | No | 200 run status and statistics | 401, 404 |
 | GET | `/matches/{id}` | Yes | No | 200 full breakdown: skill rows with evidence, experience, relevant roles, formula | 401, 404 (including other users' matches) |
+| POST | `/ats/analyze` | Yes | Yes | 202 `{analysis, created, mode}`; an identical active analysis is returned with `created: false` | 401, 403, 404 resume or job not found, 409 resume still processing / scanned / unreadable, 413 too large, 422 invalid input or description, 429 rate limit or too many active analyses, 503 queue unavailable |
+| GET | `/ats/analyses` | Yes | No | 200 `{items, page, page_size, total, total_pages}`, newest first | 401, 422, 429 |
+| GET | `/ats/analyses/{id}` | Yes | No | 200 full result: components, keywords, skills, experience, responsibilities, checks, suggestions, requirements, formula, limitations | 401, 404 |
+| GET | `/ats/analyses/{id}/report` | Yes | No | 200 PDF attachment | 401, 404, 409 not finished, 429 |
+| POST | `/ats/analyses/{id}/retry` | Yes | Yes | 202 the same analysis queued again (failed or stalled only) | 401, 403, 404, 409 not retryable, 429, 503 |
+| POST | `/ats/analyses/{id}/rerun` | Yes | Yes | 202 a new analysis with the same resume and job | 401, 403, 404, 409, 429, 503 |
+| DELETE | `/ats/analyses/{id}` | Yes | Yes | 204, deletes the analysis and its results | 401, 403, 404, 409 still running |
 
 Request bodies:
 
@@ -746,7 +867,37 @@ an hour.
 rejected. Only matches for jobs that are still active and visible to you are listed. Match
 reads are limited to 120 a minute and refreshes to 10 an hour.
 
+```jsonc
+// POST /ats/analyze: a saved job you can see...
+{ "resume_id": "<uuid>", "job_id": "<uuid>" }
+// ...or a pasted description (150–30,000 characters; title and company optional)
+{ "resume_id": "<uuid>", "job_description": "…", "job_title": "Backend Engineer", "company_name": "Acme" }
+```
+
+`GET /ats/analyses` query parameters: `resume_id`, `status` (repeatable: `queued`, `running`,
+`succeeded`, `failed`), `page` (from 1) and `page_size` (1–50). Rate limits per user: 20 new
+analyses an hour (including re-runs), 10 retries an hour, 120 reads a minute, 30 report
+downloads a minute, and at most `ATS_MAX_ACTIVE_PER_USER` (3) queued or running at once.
+
 When testing state-changing endpoints in Swagger UI, sign in first, then copy the `cp_csrf` cookie value into an `X-CSRF-Token` header.
+
+## Known limitations (Phase 6)
+
+- Only SQLite tests were run for this phase. PostgreSQL, Redis, Docker Compose and a real
+  Celery worker were not available, so the PostgreSQL migration round trip (now including
+  `0006`), a real worker run and the browser interface were not exercised. A real LLM was not
+  called; the AI steps were tested with a fake provider.
+- The estimate is CareerPilot's own model of text coverage. Employers' systems are configured
+  differently, and many rank or filter in ways that cannot be observed.
+- Only extracted text is analysed. Visual layout (columns, tables, text boxes, images, headers
+  and footers) is not assessed, and scanned resumes cannot be analysed (no OCR).
+- Keywords outside the Phase 4 skill vocabulary are recognised only as literal terms
+  (acronyms and similar) taken from the description's requirement lines; other wording is missed.
+- Responsibility relevance compares shared words and skills, not meaning, so paraphrased
+  experience can be reported as not covered.
+- Experience is total dated experience, not experience per skill.
+- The PDF report uses PyMuPDF's built-in fonts, so characters outside Latin scripts may not
+  render.
 
 ## Known limitations (Phase 5)
 
@@ -819,7 +970,7 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 - [x] **Phase 3:** Resume upload (PDF/DOCX validation and extraction), LLM-based structured profile extraction with grounding, background processing, and an editable candidate profile
 - [x] **Phase 4:** Job ingestion from permitted sources (Adzuna, Jooble, Greenhouse, Lever) with deduplication, a searchable jobs page, job details, and manual job input
 - [x] **Phase 5:** Local embeddings, pgvector retrieval, and explainable job match scoring with a matches dashboard
-- [ ] **Phase 6:** ATS analyzer
+- [x] **Phase 6:** ATS resume analyzer with explained compatibility estimates, suggestions, history and PDF reports
 - [ ] **Phase 7:** LangGraph resume optimizer with factual validation and PDF/DOCX export
 - [ ] **Phase 8:** Application email drafting (user-initiated only) and application tracker
 - [ ] **Phase 9:** Frontend application (landing, auth, dashboard, and all product pages)
@@ -828,6 +979,7 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 ## Responsible-use notes
 
 - Match scores are relevance estimates, not a probability of being hired.
-- ATS scores are readiness estimates. They do not represent any company's internal ATS scoring.
+- ATS scores are independent compatibility estimates. They do not represent any company's internal ATS scoring and do not guarantee an interview.
+- Suggestions never ask you to add skills, results or dates you do not have; anything that would add new claims is marked for your verification.
 - Job data comes only from permitted APIs or public job boards. No unauthorized scraping.
 - Emails are never sent automatically. Users review and send them.

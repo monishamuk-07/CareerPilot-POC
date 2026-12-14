@@ -34,3 +34,14 @@ class FakeLLMProvider:
     def sent_text(self) -> str:
         """Everything sent to the provider, for privacy assertions."""
         return "\n".join(message["content"] for call in self.calls for message in call)
+
+
+class LLMSwitch:
+    """Holds the provider a runtime should use; ``None`` means AI is not configured."""
+
+    def __init__(self, provider: FakeLLMProvider | None = None) -> None:
+        self.provider = provider
+
+    def install(self, *responses: Any) -> FakeLLMProvider:
+        self.provider = FakeLLMProvider(*responses)
+        return self.provider

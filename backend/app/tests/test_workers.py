@@ -40,3 +40,9 @@ def test_matching_tasks_are_registered_with_limits_and_retries() -> None:
     assert "careerpilot.matches.refresh_stale" in celery_app.tasks
     # The periodic stale-match refresh is off unless MATCH_AUTO_REFRESH_INTERVAL_MINUTES is set.
     assert "refresh-stale-matches" not in celery_app.conf.beat_schedule
+
+
+def test_ats_task_is_registered_with_limits_and_retries() -> None:
+    task = celery_app.tasks["careerpilot.ats.analyze"]
+    assert task.acks_late and task.reject_on_worker_lost and task.max_retries >= 0
+    assert task.soft_time_limit and task.time_limit > task.soft_time_limit

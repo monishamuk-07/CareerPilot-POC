@@ -156,6 +156,31 @@ class Settings(BaseSettings):
     # Periodic refresh of users whose matches went stale; 0 disables it.
     match_auto_refresh_interval_minutes: int = Field(default=0, ge=0, le=60 * 24 * 7)
 
+    # ---- ATS resume analyzer (Phase 6) --------------------------------------------
+    # "celery" runs analyses in the worker; "inline" in the API process (local dev without Redis).
+    ats_processing_mode: Literal["celery", "inline"] = "celery"
+    # Component weights of the ATS compatibility estimate (each component is 0-100). They must add up to 1.
+    ats_weight_keywords: float = Field(default=0.30, ge=0, le=1)
+    ats_weight_skills: float = Field(default=0.25, ge=0, le=1)
+    ats_weight_experience: float = Field(default=0.20, ge=0, le=1)
+    ats_weight_relevance: float = Field(default=0.15, ge=0, le=1)
+    ats_weight_structure: float = Field(default=0.10, ge=0, le=1)
+    # Ceiling for a component the job description gives no basis for. The value actually
+    # used is the lower of this and the required-keyword coverage, so it never rewards gaps.
+    ats_unknown_component_score: float = Field(default=50.0, ge=0, le=100)
+    # Pasted job descriptions: length limits in characters.
+    ats_jd_min_chars: int = Field(default=150, ge=50, le=5_000)
+    ats_jd_max_chars: int = Field(default=30_000, ge=1_000, le=100_000)
+    # Optional AI steps. Both are skipped when LLM_PROVIDER=disabled; the rule-based analysis still runs.
+    ats_ai_jd_enrichment: bool = True
+    ats_ai_suggestions: bool = True
+    # Characters of (contact-redacted) resume text sent to the model for suggestions.
+    ats_ai_max_resume_chars: int = Field(default=12_000, ge=2_000, le=100_000)
+    ats_task_time_limit_seconds: int = Field(default=300, ge=30, le=3600)
+    ats_task_max_retries: int = Field(default=2, ge=0, le=5)
+    # Queued or running analyses one user may have at a time.
+    ats_max_active_per_user: int = Field(default=3, ge=1, le=20)
+
     @field_validator(
         "llm_base_url",
         "llm_api_key",
@@ -200,6 +225,21 @@ class Settings(BaseSettings):
             raise ValueError("MATCH_WEIGHT_SEMANTIC + MATCH_WEIGHT_SKILLS + MATCH_WEIGHT_EXPERIENCE must equal 1")
         if self.match_semantic_ceiling <= self.match_semantic_floor:
             raise ValueError("MATCH_SEMANTIC_CEILING must be greater than MATCH_SEMANTIC_FLOOR")
+        return self
+
+    @model_validator(mode="after")
+    def _check_ats_settings(self) -> "Settings":
+        total = (
+            self.ats_weight_keywords + self.ats_weight_skills + self.ats_weight_experience
+            + self.ats_weight_relevance + self.ats_weight_structure
+        )
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(
+                "ATS_WEIGHT_KEYWORDS + ATS_WEIGHT_SKILLS + ATS_WEIGHT_EXPERIENCE + ATS_WEIGHT_RELEVANCE "
+                "+ ATS_WEIGHT_STRUCTURE must equal 1"
+            )
+        if self.ats_jd_min_chars >= self.ats_jd_max_chars:
+            raise ValueError("ATS_JD_MIN_CHARS must be smaller than ATS_JD_MAX_CHARS")
         return self
 
     @property

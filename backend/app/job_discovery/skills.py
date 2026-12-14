@@ -266,3 +266,23 @@ def find_skills(text: str) -> list[str]:
             found.setdefault(term.name, len(found))
     # "Go" can come from two vocabulary entries; dict keys already deduplicate.
     return [name for name, _ in sorted(found.items(), key=lambda item: item[1])]
+
+
+def surface_forms(text: str, skill: str) -> set[str]:
+    """How ``text`` writes ``skill``: the matched spellings, case-folded ({"k8s"}, {"kubernetes"}).
+
+    Two texts that share a surface form name the skill identically (an exact keyword
+    match); two texts that only share the canonical skill use different aliases
+    (a recognised synonym, e.g. "Postgres" and "PostgreSQL").
+    """
+    forms: set[str] = set()
+    for item in _compiled():
+        if item.term.name != skill:
+            continue
+        for match in item.pattern.finditer(text):
+            forms.add(" ".join(match.group(0).casefold().replace("-", " ").split()))
+    return forms
+
+
+def is_programming_language(skill: str) -> bool:
+    return any(term.is_language for term in VOCABULARY if term.name == skill)

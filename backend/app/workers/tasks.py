@@ -188,3 +188,34 @@ def refresh_stale_matches_task(limit: int = 200) -> int:
     if queued:
         logger.info("Scheduled match refreshes queued: count=%s", queued)
     return queued
+
+
+# --------------------------------------------------------------------------- ATS resume analyzer (Phase 6)
+@celery_app.task(
+    name="careerpilot.ats.analyze",
+    bind=True,
+    # A redelivered or duplicate task is harmless: the analysis is claimed atomically (queued -> running).
+    acks_late=True,
+    reject_on_worker_lost=True,
+    ignore_result=True,
+    max_retries=_settings.ats_task_max_retries,
+    soft_time_limit=_settings.ats_task_time_limit_seconds,
+    time_limit=_settings.ats_task_time_limit_seconds + 30,
+)
+def analyze_resume_ats_task(self: Any, analysis_id: str) -> str:
+    """Run one ATS analysis. The argument is an analysis id only, never resume or job text."""
+    from app.services.ats_runner import AtsRunner
+    from app.services.ats_runtime import get_ats_runtime
+
+    try:
+        parsed = uuid.UUID(analysis_id)
+    except ValueError:
+        logger.error("ATS analysis task received an invalid id")
+        return "invalid"
+    final_attempt = self.request.retries >= self.max_retries
+    outcome = AtsRunner(get_ats_runtime()).process(parsed, final_attempt=final_attempt)
+    if outcome.status == "requeued":
+        countdown = 30 * 2**self.request.retries
+        logger.info("Retrying ATS analysis: id=%s code=%s countdown=%s", analysis_id, outcome.error_code, countdown)
+        raise self.retry(kwargs={"analysis_id": analysis_id}, countdown=countdown)
+    return outcome.status
