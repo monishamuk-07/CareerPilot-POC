@@ -51,6 +51,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       # The API stores uploads and the worker reads them: both mount the same private volume.
       RESUME_STORAGE_DIR: /app/storage/resumes
+      # Always the model_cache volume, even if .env sets a host path for local runs.
+      EMBEDDING_CACHE_DIR: /app/.cache/huggingface/hub
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
@@ -74,6 +76,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       # The API stores uploads and the worker reads them: both mount the same private volume.
       RESUME_STORAGE_DIR: /app/storage/resumes
+      # Always the model_cache volume, even if .env sets a host path for local runs.
+      EMBEDDING_CACHE_DIR: /app/.cache/huggingface/hub
     command: celery -A app.workers.celery_app worker --loglevel=info
     volumes:
       - resume_storage:/app/storage/resumes

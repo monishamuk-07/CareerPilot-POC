@@ -12,6 +12,8 @@ package is not installed, the model has the wrong size).
 
 import logging
 import math
+import os
+import tempfile
 import threading
 from collections.abc import Sequence
 from functools import lru_cache
@@ -133,6 +135,54 @@ class SentenceTransformerProvider:
     def dimensions(self) -> int:
         return self._expected_dimensions
 
+    def cache_directory(self) -> Path | None:
+        """Where the model is cached: EMBEDDING_CACHE_DIR, else Hugging Face's own setting (HF_HUB_CACHE / HF_HOME)."""
+        if self._cache_dir is not None:
+            return self._cache_dir
+        try:
+            from huggingface_hub import constants
+        except ImportError:
+            return None
+        return Path(constants.HF_HUB_CACHE)
+
+    def download_cache_directory(self) -> Path | None:
+        """Hugging Face's Xet download cache (HF_XET_CACHE, else HF_HOME/xet), used for large model files.
+
+        It is read from the process environment by the downloader itself, so EMBEDDING_CACHE_DIR does not move it.
+        """
+        try:
+            from huggingface_hub import constants
+        except ImportError:
+            return None
+        if getattr(constants, "HF_HUB_DISABLE_XET", False) or not getattr(constants, "HF_XET_CACHE", None):
+            return None
+        return Path(constants.HF_XET_CACHE)
+
+    def _check_cache_directory(self) -> None:
+        """Fail fast, and without retries, when a cache folder is unusable (e.g. on a missing drive)."""
+        model_cache = self.cache_directory()
+        writable = [model_cache, self.download_cache_directory()] if self._allow_download else []
+        directory: Path | None = None
+        try:
+            for directory in writable:
+                if directory is not None:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryFile(dir=directory):
+                        pass
+            if not self._allow_download and model_cache is not None:
+                directory = model_cache
+                if not model_cache.is_dir() or not os.access(model_cache, os.R_OK):
+                    raise FileNotFoundError(model_cache)
+        except OSError:
+            # The path stays in the server log; the stored, user-visible message names the settings only.
+            logger.error("Embedding model cache folder is not usable: path=%s", directory)
+            raise EmbeddingError(
+                "embedding_cache_unavailable",
+                "The embedding model cache folder is missing or not writable. "
+                "Set HF_HOME (or EMBEDDING_CACHE_DIR and HF_XET_CACHE) to a writable folder.",
+                retryable=False,
+            ) from None
+
     def _load(self) -> Any:
         if self._model is not None:
             return self._model
@@ -147,6 +197,7 @@ class SentenceTransformerProvider:
                     "The embedding library is not installed on the server (pip install -r requirements-ml.txt).",
                     retryable=False,
                 ) from None
+            self._check_cache_directory()
             try:
                 model = SentenceTransformer(
                     self._model_name,

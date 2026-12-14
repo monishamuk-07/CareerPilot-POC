@@ -564,15 +564,47 @@ pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-ml.txt
 ```
 
-**Model download.** On first use the model (about 90 MB) is downloaded from Hugging Face
-into `EMBEDDING_CACHE_DIR`, or the Hugging Face default (`HF_HOME`, else
-`~/.cache/huggingface`). Make sure that folder exists and is writable; if `HF_HOME` points
-to a missing drive, loading fails with `embedding_model_unavailable`. With
-`EMBEDDING_ALLOW_DOWNLOAD=false` only an already cached model is used, which suits
-offline servers. Failures are reported on the run with an error code and never crash the
-worker: `embeddings_not_installed`, `embedding_model_unavailable` (retried when downloads
-are allowed), `embedding_inference_failed` (retried), `embedding_dimension_mismatch`, and
-`embeddings_disabled`.
+**Model download and cache.** On first use the model (about 90 MB) is downloaded from
+Hugging Face. The cache folder is chosen in this order:
+
+1. `EMBEDDING_CACHE_DIR`, if set. The model is stored directly in it.
+2. Otherwise Hugging Face's own settings: `HF_HUB_CACHE`, else `HF_HOME\hub`, else
+   `~/.cache/huggingface/hub` (`C:\Users\<you>\.cache\huggingface\hub` on Windows).
+
+Large model files are downloaded through Hugging Face's Xet cache, `HF_XET_CACHE` (default
+`HF_HOME\xet`). The downloader reads that from the process environment, so
+`EMBEDDING_CACHE_DIR` does **not** move it. The simplest setup is therefore a valid
+`HF_HOME`, set as a user environment variable before starting the API and worker:
+
+```powershell
+[Environment]::SetEnvironmentVariable("HF_HOME", "$env:USERPROFILE\.cache\huggingface", "User")
+# open a new terminal (or restart VS Code) so the new value is picked up
+```
+
+`EMBEDDING_CACHE_DIR` (in `.env`, an absolute path) is useful to keep the model somewhere
+else, as long as `HF_HOME` or `HF_XET_CACHE` is also writable.
+
+Folders are created if needed. Before loading, the server checks that the model cache and
+the Xet cache can be created and written. If not, for example because `HF_HOME` points to a
+drive that does not exist, the run fails at once with `embedding_cache_unavailable` and is
+not retried. Fix the path and refresh again. With `EMBEDDING_ALLOW_DOWNLOAD=false` nothing
+is downloaded: the model cache must already hold the model, which suits offline servers.
+
+In Docker Compose the API and worker always use the `model_cache` volume
+(`EMBEDDING_CACHE_DIR=/app/.cache/huggingface/hub` is set in `docker-compose.yml` and
+overrides `.env`). The model is therefore downloaded once and kept across container
+rebuilds. `docker compose down -v` deletes the volume.
+
+Failures are recorded on the run with an error code and never crash the worker:
+
+| Code | Meaning | Retried |
+|---|---|---|
+| `embeddings_disabled` | `EMBEDDING_PROVIDER=disabled` | No |
+| `embeddings_not_installed` | `requirements-ml.txt` is not installed | No |
+| `embedding_cache_unavailable` | The model or Xet cache folder is missing or not writable | No |
+| `embedding_model_unavailable` | Download or loading failed | Only when downloads are allowed |
+| `embedding_inference_failed` | The model failed on the text | Yes |
+| `embedding_dimension_mismatch` | The model does not produce 384 dimensions | No |
 
 **What is embedded.** For jobs: title, required, preferred and other skills,
 responsibilities, and the description (first 8,000 characters). For you: headline, summary,
