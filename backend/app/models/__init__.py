@@ -3,8 +3,10 @@
 from app.models.auth_session import AuthSession
 from app.models.base import Base, TimestampMixin
 from app.models.candidate_profile import CandidateProfile
+from app.models.embedding import CandidateEmbedding, JobEmbedding
 from app.models.job import Job, JobSourceListing
 from app.models.job_ingestion_run import JobIngestionRun
+from app.models.job_match import JobMatch, MatchRun
 from app.models.resume import Resume, ResumeStatus
 from app.models.resume_extraction import ResumeExtraction
 from app.models.user import User
@@ -12,10 +14,14 @@ from app.models.user import User
 __all__ = [
     "AuthSession",
     "Base",
+    "CandidateEmbedding",
     "CandidateProfile",
     "Job",
+    "JobEmbedding",
     "JobIngestionRun",
+    "JobMatch",
     "JobSourceListing",
+    "MatchRun",
     "Resume",
     "ResumeExtraction",
     "ResumeStatus",

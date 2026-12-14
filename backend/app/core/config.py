@@ -124,6 +124,38 @@ class Settings(BaseSettings):
     job_stale_after_days: int = Field(default=14, ge=1, le=365)
     job_manual_max_per_user: int = Field(default=200, ge=1, le=10_000)
 
+    # ---- Embeddings and job matching (Phase 5) ------------------------------------
+    # "sentence_transformers" runs a local model (no paid API). "disabled" turns
+    # matching off with a clear error instead of failing at import time.
+    embedding_provider: Literal["sentence_transformers", "disabled"] = "sentence_transformers"
+    # Must produce 384-dimensional vectors: the pgvector columns are vector(384).
+    embedding_model: str = Field(default="sentence-transformers/all-MiniLM-L6-v2", min_length=1, max_length=200)
+    embedding_device: str = Field(default="cpu", pattern=r"^(cpu|cuda(:\d+)?|mps)$")
+    embedding_batch_size: int = Field(default=32, ge=1, le=512)
+    # Where downloaded models are cached (default: the Hugging Face cache in the user profile).
+    embedding_cache_dir: Path | None = None
+    # false = only use a model that is already in the cache (no download at runtime).
+    embedding_allow_download: bool = True
+
+    # "celery" runs match refreshes in the worker; "inline" in the API process (local dev).
+    match_processing_mode: Literal["celery", "inline"] = "celery"
+    # Score weights (each component is 0-100). They must add up to 1.
+    match_weight_semantic: float = Field(default=0.6, ge=0, le=1)
+    match_weight_skills: float = Field(default=0.3, ge=0, le=1)
+    match_weight_experience: float = Field(default=0.1, ge=0, le=1)
+    # Score used for a component that cannot be assessed (e.g. a job that states no
+    # requirements). Deliberately neutral, never a perfect 100.
+    match_unknown_component_score: float = Field(default=50.0, ge=0, le=100)
+    # Cosine similarity mapped linearly to 0-100 between these two points.
+    match_semantic_floor: float = Field(default=0.25, ge=-1, le=1)
+    match_semantic_ceiling: float = Field(default=0.90, ge=-1, le=1)
+    # Jobs scored per refresh: the most semantically similar active jobs.
+    match_candidate_pool: int = Field(default=300, ge=1, le=5_000)
+    match_task_time_limit_seconds: int = Field(default=900, ge=60, le=6 * 3600)
+    match_task_max_retries: int = Field(default=2, ge=0, le=5)
+    # Periodic refresh of users whose matches went stale; 0 disables it.
+    match_auto_refresh_interval_minutes: int = Field(default=0, ge=0, le=60 * 24 * 7)
+
     @field_validator(
         "llm_base_url",
         "llm_api_key",
@@ -132,6 +164,7 @@ class Settings(BaseSettings):
         "adzuna_app_key",
         "jooble_api_key",
         "jooble_country",
+        "embedding_cache_dir",
         mode="before",
     )
     @classmethod
@@ -158,6 +191,15 @@ class Settings(BaseSettings):
             raise ValueError("LLM_BASE_URL must start with http:// or https://")
         if self.llm_model is None:
             raise ValueError("LLM_MODEL is required when an LLM provider is enabled")
+        return self
+
+    @model_validator(mode="after")
+    def _check_match_settings(self) -> "Settings":
+        total = self.match_weight_semantic + self.match_weight_skills + self.match_weight_experience
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError("MATCH_WEIGHT_SEMANTIC + MATCH_WEIGHT_SKILLS + MATCH_WEIGHT_EXPERIENCE must equal 1")
+        if self.match_semantic_ceiling <= self.match_semantic_floor:
+            raise ValueError("MATCH_SEMANTIC_CEILING must be greater than MATCH_SEMANTIC_FLOOR")
         return self
 
     @property

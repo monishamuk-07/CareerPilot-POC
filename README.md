@@ -2,11 +2,12 @@
 
 AI-powered job discovery, resume intelligence, and career management platform.
 
-> **Status: Phase 4 (job discovery) implemented.** Users can register, sign in,
+> **Status: Phase 5 (job matching) implemented.** Users can register, sign in,
 > upload a PDF or DOCX resume and review the structured candidate profile extracted from it,
 > browse and filter jobs ingested from official job APIs (Greenhouse, Lever, Adzuna, Jooble),
-> and add job descriptions they found elsewhere. Matching, ATS analysis, tailoring, and the
-> application tracker are planned for later phases.
+> add job descriptions they found elsewhere, and see jobs ranked against their profile with
+> an explained relevance score. ATS analysis, tailoring, and the application tracker are
+> planned for later phases.
 
 ## Repository layout
 
@@ -14,9 +15,10 @@ AI-powered job discovery, resume intelligence, and career management platform.
 CareerPilot-POC/
 ├── frontend/              Next.js 16 (App Router) + TypeScript + Tailwind 4
 │   ├── app/(auth)/        /login, /register
-│   ├── app/(app)/         /dashboard, /resumes, /candidate-profile, /jobs, /profile (signed-in area)
-│   ├── components/        UI primitives, auth forms, app shell, resumes, candidate profile, jobs
-│   ├── lib/               API client, auth/resume/profile/job APIs, validation, formatting
+│   ├── app/(app)/         /dashboard, /resumes, /candidate-profile, /jobs, /matches, /profile (signed-in area)
+│   ├── components/        UI primitives, auth forms, app shell, resumes, candidate profile, jobs, matches
+│   ├── lib/               API client, auth/resume/profile/job/match APIs, validation, formatting
+│   ├── tests/             Vitest component and unit tests
 │   ├── types/             Shared TypeScript types
 │   └── proxy.ts           Redirects signed-out visitors away from private pages
 ├── backend/               FastAPI API, Celery worker, Alembic migrations
@@ -29,17 +31,19 @@ CareerPilot-POC/
 │   │   ├── services/      Business logic
 │   │   ├── repositories/  Database access
 │   │   ├── agents/        LangGraph workflows (later phases)
-│   │   ├── rag/           Embeddings, vector search, ranking (later phases)
+│   │   ├── rag/           Embedding providers, document chunking and hashing, pgvector search
+│   │   ├── matching/      Skill evidence, experience, and match scoring
 │   │   ├── parsers/       File validation, PDF (PyMuPDF) and DOCX (python-docx) text extraction
 │   │   ├── llm/           LLM provider adapters (OpenAI-compatible, Ollama)
 │   │   ├── storage/       Private file storage (local filesystem backend)
 │   │   ├── job_sources/   Job provider adapters (Greenhouse, Lever, Adzuna, Jooble) and a safe HTTP client
 │   │   ├── job_discovery/ HTML cleaning, URL safety, normalization, attribute/skill extraction, dedup rules
 │   │   ├── workers/       Celery app, background tasks, and the beat schedule
-│   │   ├── cli.py         Operator commands (ingest-jobs, list-sources, set-admin)
+│   │   ├── cli.py         Operator commands (ingest-jobs, list-sources, set-admin, embed-jobs, match-user)
 │   │   └── tests/         Pytest suite
 │   ├── alembic/           Database migrations
 │   ├── requirements.txt
+│   ├── requirements-ml.txt  Optional: PyTorch and Sentence Transformers for matching
 │   └── requirements-dev.txt
 ├── infrastructure/docker/ Dockerfiles
 ├── docker-compose.yml     db (pgvector), redis, backend, worker, beat
@@ -85,6 +89,13 @@ Edit `.env`:
 | `LLM_API_KEY` | Provider key. Server-side only; never sent to the browser or logged. Ollama needs none. |
 | `LLM_TIMEOUT_SECONDS`, `LLM_MAX_ATTEMPTS`, `LLM_MAX_INPUT_CHARS` | Per-call timeout (60), attempts including retries (3), and resume text sent to the model (24000 characters). |
 | `LLM_JSON_MODE` | OpenAI-compatible only: `json_object` (default), `json_schema`, or `none` if the server supports neither. |
+| `EMBEDDING_PROVIDER` | `sentence_transformers` (default; needs `requirements-ml.txt`) or `disabled`. |
+| `EMBEDDING_MODEL`, `EMBEDDING_DEVICE`, `EMBEDDING_BATCH_SIZE` | Local model (default `sentence-transformers/all-MiniLM-L6-v2`, 384 dimensions), `cpu`/`cuda`/`mps`, and batch size (32). |
+| `EMBEDDING_CACHE_DIR`, `EMBEDDING_ALLOW_DOWNLOAD` | Model cache folder (default: Hugging Face's) and whether the model may be downloaded (`true`). |
+| `MATCH_PROCESSING_MODE` | `celery` (default) or `inline` (local development without Redis). |
+| `MATCH_WEIGHT_SEMANTIC`, `MATCH_WEIGHT_SKILLS`, `MATCH_WEIGHT_EXPERIENCE` | Score weights, 0.6/0.3/0.1 by default. Must add up to 1. |
+| `MATCH_UNKNOWN_COMPONENT_SCORE`, `MATCH_SEMANTIC_FLOOR`, `MATCH_SEMANTIC_CEILING` | Value for a component that cannot be assessed (50, capped at the semantic score), and the similarity range mapped to 0–100 (0.25–0.90). |
+| `MATCH_CANDIDATE_POOL`, `MATCH_TASK_TIME_LIMIT_SECONDS`, `MATCH_TASK_MAX_RETRIES`, `MATCH_AUTO_REFRESH_INTERVAL_MINUTES` | Jobs scored per refresh (300), task limits (900 s, 2 retries), and the beat interval for refreshing out-of-date matches (0 = off). |
 
 The frontend reads one optional variable, `BACKEND_URL` (default `http://localhost:8000`), from `frontend/.env.local`.
 
@@ -101,6 +112,10 @@ py -3.12 -m venv .venv
 python -m pip install -r requirements-dev.txt
 uvicorn app.main:app --reload
 ```
+
+Job matching also needs the optional ML packages (see [Job matching](#job-matching-architecture)).
+Without them, set `EMBEDDING_PROVIDER=disabled`; everything else works and refreshes report
+that matching is unavailable.
 
 Open <http://localhost:8000/docs> for the interactive API documentation.
 
@@ -148,6 +163,9 @@ The same worker runs job ingestion. Scheduled ingestion also needs **one** beat 
 celery -A app.workers.celery_app beat --loglevel=info
 ```
 
+The worker also runs match refreshes and job embedding, and needs the ML packages and the
+same `EMBEDDING_*` settings. Without Redis, set `MATCH_PROCESSING_MODE=inline`.
+
 `JOB_INGEST_INTERVAL_MINUTES` sets the schedule (default 360; `0` turns it off). Without
 Redis, set `JOB_INGESTION_MODE=inline` and run ingestion from the CLI (see
 [Job discovery](#job-discovery-architecture)).
@@ -159,6 +177,7 @@ cd backend
 .\.venv\Scripts\Activate.ps1
 alembic upgrade head                      # apply all migrations
 alembic current                           # show the applied revision
+alembic downgrade 0004_job_discovery      # undo Phase 5 (drops the embedding and match tables)
 alembic downgrade 0003_resume_intelligence # undo Phase 4 (drops the job tables and users.is_admin)
 alembic downgrade 0002_users_auth_sessions # undo Phase 3 (drops the three resume tables)
 alembic downgrade 0001_enable_pgvector    # undo Phase 2 (drops users and auth_sessions)
@@ -171,6 +190,7 @@ alembic revision -m "describe change"     # create a new migration
 | `0002_users_auth_sessions` | Creates `users` (unique lower-case email, Argon2id hash, `is_active`, timestamps) and `auth_sessions` (one row per login; cascades when a user is deleted). Fully reversible. |
 | `0003_resume_intelligence` | Creates `resumes` (file metadata, private storage key, status, error code, extracted text), `resume_extractions` (one validated extraction per resume, JSON/JSONB, schema version, model, warnings) and `candidate_profiles` (one per user: AI data plus `user_overrides`). Rows cascade from `users`; an extraction can only reference a resume of the same user (composite foreign key). Fully reversible. Downgrading deletes the rows but not the stored files. |
 | `0004_job_discovery` | Adds `users.is_admin` (default false) and creates `jobs` (canonical job record; unique `(source, source_job_id)`; check constraints on enums, ranges and ownership; indexes for active/newest, owner, dedup key, canonical URL hash, content hash, country, expiry), `job_source_listings` (one row per provider listing, linked to a canonical job, unique `(source, source_job_id)`) and `job_ingestion_runs` (per-source run history and statistics; a partial unique index allows only one running run per source). Fully reversible. |
+| `0005_job_matching` | Creates `job_embeddings` and `candidate_embeddings` (one `vector(384)` per job or user, with model name and content hash; cascade on delete), `match_runs` (status, trigger, attempts, statistics, error code; a partial unique index allows one queued or running run per user) and `job_matches` (unique `(user_id, job_id)`; overall and component scores with range checks, skills, JSON details, profile/job/scoring fingerprints, model; indexed by user and score). No approximate vector index. Fully reversible. |
 
 ## Run the full stack with Docker Compose
 
@@ -196,7 +216,10 @@ set `LLM_BASE_URL=http://host.docker.internal:11434`.
 
 The `beat` service sends the periodic job-ingestion task. Run exactly one beat instance.
 
-> The Compose and Dockerfile changes for Phases 3 and 4 have not been run yet (Docker was
+The backend image installs the CPU build of PyTorch and `requirements-ml.txt` (set the build
+argument `INSTALL_ML=false` to skip them). The model is cached in the `model_cache` volume.
+
+> The Compose and Dockerfile changes for Phases 3, 4 and 5 have not been run yet (Docker was
 > not available when they were written). Treat them as untested.
 
 ## Tests
@@ -213,9 +236,9 @@ The suite has three kinds of tests:
 
 | Kind | Files | Needs |
 |---|---|---|
-| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py` | Nothing |
-| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
-| PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py` | A live PostgreSQL with pgvector |
+| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py` | Nothing |
+| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
+| PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py`, `test_matching_pipeline.py` (pgvector search) | A live PostgreSQL with pgvector |
 
 No test calls a real LLM or needs Redis. LLM answers come from a fake provider
 (`app/tests/fakes.py`); HTTP adapters are tested against a mocked transport; resumes are
@@ -226,6 +249,9 @@ No test calls a job provider. Provider adapters are tested against an `httpx.Moc
 with payloads shaped like each provider's documented response; the ingestion pipeline and
 API use a fake provider (`app/tests/job_factories.py`). Celery retry behaviour is tested
 with eager tasks.
+
+No test downloads or runs the embedding model. Tests use a deterministic fake provider
+(`app/tests/match_factories.py`) that can also simulate failures.
 
 When `TEST_DATABASE_URL` is set, the API tests also switch to PostgreSQL, with the schema built by the real Alembic migrations, and the integration tests run. **Use a dedicated, disposable database:** rows are deleted after each test, and the migration test drops and recreates tables.
 
@@ -243,6 +269,7 @@ Remove-Item Env:TEST_DATABASE_URL
 cd frontend
 npx tsc --noEmit
 npm run lint
+npm test          # Vitest + Testing Library (jsdom): match formatting, cards, dashboard states
 npm run build
 ```
 
@@ -493,6 +520,151 @@ the signed-in user. Only that user can see or delete it. Its application link is
 (http/https, public host, ports 80/443) but never fetched by the server, and it is shown as
 not verified.
 
+## Job matching architecture
+
+Matching ranks the active jobs you can see against your candidate profile and explains each
+score. The score is a **job relevance estimate**, not a probability of being hired.
+
+```
+POST /matches/refresh ──► match_runs row (queued; one active run per user)
+   │  Celery task (or inline in development)
+   ▼
+embed jobs that are new or changed (batched; vector stored per job with a content hash)
+   │
+embed the candidate profile (contact details excluded; reused while the profile is unchanged)
+   │
+pgvector exact cosine search ──► the MATCH_CANDIDATE_POOL most similar visible jobs
+   │
+score each job: semantic + skills + experience ──► upsert job_matches, remove matches
+   │                                                  that left the pool
+   ▼
+match_runs (succeeded / failed with an error code and safe message)
+```
+
+Code: `app/rag/` (embedding providers, document chunking and hashing, vector search),
+`app/matching/` (skill evidence, experience, scoring), `app/services/matching_service.py`
+(runs), `app/services/match_query_service.py` (API reads), `app/api/routes/matches.py`.
+
+### Embedding model
+
+| | |
+|---|---|
+| Model | `sentence-transformers/all-MiniLM-L6-v2` (Apache 2.0), run locally through Sentence Transformers. No paid or remote API is used. |
+| Dimensions | 384, L2-normalised. The columns are `vector(384)` on PostgreSQL (JSON on SQLite, used by tests). |
+| Input limit | 256 word pieces per chunk. Texts are split into chunks of about 150 words (at most 8 per job, 10 per profile); chunk vectors are averaged and normalised. |
+| Language | English. Other languages give weaker similarity. |
+| Loading | Loaded once per process on first use, then reused. Inference is batched (`EMBEDDING_BATCH_SIZE`). |
+
+**Installing.** The ML packages are optional and kept out of `requirements.txt`:
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-ml.txt
+```
+
+**Model download and cache.** On first use the model (about 90 MB) is downloaded from
+Hugging Face. The cache folder is chosen in this order:
+
+1. `EMBEDDING_CACHE_DIR`, if set. The model is stored directly in it.
+2. Otherwise Hugging Face's own settings: `HF_HUB_CACHE`, else `HF_HOME\hub`, else
+   `~/.cache/huggingface/hub` (`C:\Users\<you>\.cache\huggingface\hub` on Windows).
+
+Large model files are downloaded through Hugging Face's Xet cache, `HF_XET_CACHE` (default
+`HF_HOME\xet`). The downloader reads that from the process environment, so
+`EMBEDDING_CACHE_DIR` does **not** move it. The simplest setup is therefore a valid
+`HF_HOME`, set as a user environment variable before starting the API and worker:
+
+```powershell
+[Environment]::SetEnvironmentVariable("HF_HOME", "$env:USERPROFILE\.cache\huggingface", "User")
+# open a new terminal (or restart VS Code) so the new value is picked up
+```
+
+`EMBEDDING_CACHE_DIR` (in `.env`, an absolute path) is useful to keep the model somewhere
+else, as long as `HF_HOME` or `HF_XET_CACHE` is also writable.
+
+Folders are created if needed. Before loading, the server checks that the model cache and
+the Xet cache can be created and written. If not, for example because `HF_HOME` points to a
+drive that does not exist, the run fails at once with `embedding_cache_unavailable` and is
+not retried. Fix the path and refresh again. With `EMBEDDING_ALLOW_DOWNLOAD=false` nothing
+is downloaded: the model cache must already hold the model, which suits offline servers.
+
+In Docker Compose the API and worker always use the `model_cache` volume
+(`EMBEDDING_CACHE_DIR=/app/.cache/huggingface/hub` is set in `docker-compose.yml` and
+overrides `.env`). The model is therefore downloaded once and kept across container
+rebuilds. `docker compose down -v` deletes the volume.
+
+Failures are recorded on the run with an error code and never crash the worker:
+
+| Code | Meaning | Retried |
+|---|---|---|
+| `embeddings_disabled` | `EMBEDDING_PROVIDER=disabled` | No |
+| `embeddings_not_installed` | `requirements-ml.txt` is not installed | No |
+| `embedding_cache_unavailable` | The model or Xet cache folder is missing or not writable | No |
+| `embedding_model_unavailable` | Download or loading failed | Only when downloads are allowed |
+| `embedding_inference_failed` | The model failed on the text | Yes |
+| `embedding_dimension_mismatch` | The model does not produce 384 dimensions | No |
+
+**What is embedded.** For jobs: title, required, preferred and other skills,
+responsibilities, and the description (first 8,000 characters). For you: headline, summary,
+skills, job titles with their technologies, responsibilities and achievements, projects,
+degrees and certifications. Name, email, phone, links, location, company names and
+institutions are never embedded, and email addresses, phone numbers and URLs are removed from
+free text. Vectors are never returned by the API.
+
+**pgvector.** Migration `0001` enables the `vector` extension; `0005` adds the vector
+columns. Retrieval uses exact cosine distance (`<=>`) with no approximate index, so results
+are deterministic. That is fine for thousands of jobs; an HNSW index is a later optimisation.
+The similarity used for the score is recomputed in Python from the stored vectors, so it does
+not depend on the database.
+
+### Scoring
+
+```
+overall = 0.6 × semantic + 0.3 × skills + 0.1 × experience      (each 0–100; weights configurable)
+```
+
+| Component | How it is calculated |
+|---|---|
+| Semantic | Cosine similarity between your profile and the job, mapped linearly from `MATCH_SEMANTIC_FLOOR` (0.25 → 0) to `MATCH_SEMANTIC_CEILING` (0.90 → 100) and clamped. |
+| Skills | Share of the job's skills that your profile shows. Required skills count 80% and preferred 20% when both exist; otherwise whichever list the job has, or the skills mentioned in the description. Skills found only in your summary count half ("weak evidence"). Skills are matched on the Phase 4 vocabulary (aliases such as "Postgres" → PostgreSQL). |
+| Experience | Your total dated work experience (overlapping roles merged) against the job's stated years: meets the minimum → 100; above the stated maximum → 85; below → proportional. If your dates only give a range that straddles the requirement, it is reported as ambiguous. |
+
+**Missing data is never a perfect match.** When a component cannot be assessed (the job
+states no skills or years, or your profile has no dated experience), it is marked
+"not assessed" and counts as `min(MATCH_UNKNOWN_COMPONENT_SCORE, semantic)`, 50 by default.
+The cap means missing information can never lift an unrelated job. A profile with no skills
+and no work experience cannot be matched at all (409).
+
+Labels: strong ≥ 75, good ≥ 60, fair ≥ 40, low < 40. Every match stores its component scores,
+matched, weak and missing skills, relevant roles, data completeness and plain-language
+explanation lines. No skills or years are inferred that are not in the profile or the job.
+
+The same inputs always produce the same score. Each match records the profile, job and
+scoring fingerprints (`scoring_version` covers the weights, unknown score, floor and
+ceiling), so a match is shown as **out of date** when your profile, the job, the scoring
+settings or the model change, until you refresh.
+
+### Background processing
+
+| Task | Purpose |
+|---|---|
+| `careerpilot.matches.refresh` | Processes one match run. Idempotent: a run is claimed atomically, so a duplicate delivery does nothing; matches are upserted on `(user_id, job_id)`. Retryable failures (model download, inference) are retried with exponential backoff; the run returns to `queued` between attempts and is marked `failed` after the last one. |
+| `careerpilot.matches.embed_jobs` | Embeds new or changed jobs. Queued automatically after an ingestion run that created or updated jobs. |
+| `careerpilot.matches.refresh_stale` | Beat task (off by default; `MATCH_AUTO_REFRESH_INTERVAL_MINUTES`) that queues refreshes for users whose matches are out of date. |
+
+Runs use the existing worker and queue. A run stuck in `queued` or `running` for longer than
+the task time limit is marked failed (`abandoned`) so a new one can start. With
+`MATCH_PROCESSING_MODE=inline` the API runs the refresh itself after responding.
+
+CLI:
+
+```powershell
+python -m app.cli embed-jobs                  # embed all new or changed active jobs now
+python -m app.cli match-user you@example.com  # run matching for one user now
+```
+
 ## API endpoints
 
 All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:8000/docs>.
@@ -525,6 +697,11 @@ All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:800
 | POST | `/jobs/manual` | Yes | Yes | 201 job (owned by you) | 401, 403, 409 limit reached, 413 too large, 422, 429 |
 | GET | `/jobs/{id}` | Yes | No | 200 job details with all sources | 401, 404 (including other users' manual jobs) |
 | DELETE | `/jobs/{id}` | Yes | Yes | 204 (your manual jobs only) | 401, 403 shared job or bad CSRF, 404 |
+| GET | `/matches` | Yes | No | 200 `{items, page, page_size, total, total_pages, sort}` ranked matches | 401, 422 invalid filter, 429 |
+| GET | `/matches/summary` | Yes | No | 200 counts by label, staleness, profile gaps, last and active run, top matched and missing skills, model and formula | 401, 429 |
+| POST | `/matches/refresh` | Yes | Yes | 202 `{run, created, mode}`; an existing active run is returned with `created: false` | 401, 403, 409 profile has no skills or experience, 429, 503 queue unavailable |
+| GET | `/matches/runs/{id}` | Yes | No | 200 run status and statistics | 401, 404 |
+| GET | `/matches/{id}` | Yes | No | 200 full breakdown: skill rows with evidence, experience, relevant roles, formula | 401, 404 (including other users' matches) |
 
 Request bodies:
 
@@ -563,7 +740,30 @@ optional `salary_interval`, `posted_within_days`, `source` (repeatable), `scope`
 Rate limits per user: 120 searches a minute, 30 manual jobs an hour, 10 ingestion requests
 an hour.
 
+`GET /matches` query parameters: `min_score` (0–100), `label` (repeatable: `strong`, `good`,
+`fair`, `low`), `employment_type` and `workplace_type` (repeatable), `country` (ISO code),
+`sort` (`score` | `newest`), `page` (from 1) and `page_size` (1–50). Unknown parameters are
+rejected. Only matches for jobs that are still active and visible to you are listed. Match
+reads are limited to 120 a minute and refreshes to 10 an hour.
+
 When testing state-changing endpoints in Swagger UI, sign in first, then copy the `cp_csrf` cookie value into an `X-CSRF-Token` header.
+
+## Known limitations (Phase 5)
+
+- Verified on PostgreSQL 16.2 with pgvector 0.6.2 (native Windows build): the full suite with
+  `TEST_DATABASE_URL` set, Alembic upgrade from empty to `0005` and back, and the real model with
+  pgvector search. Docker Compose, Redis and a browser UI test have not been run yet. Celery was
+  checked with a real worker process, but over a SQLite-backed broker instead of Redis.
+- Vector search is exact (linear in the number of jobs). Add an HNSW index for large job sets.
+- The model is English-only, sees at most 256 word pieces per chunk and 8–10 chunks per
+  document, and the semantic calibration (floor 0.25, ceiling 0.90) was set from a small probe.
+- Experience is total dated experience, not experience per skill or seniority level.
+- Skill matching is limited to the Phase 4 vocabulary; skills outside it are listed as
+  unrecognised and do not count.
+- Scores are recalculated only when you refresh (or by the optional beat task); out-of-date
+  matches are labelled, not recomputed automatically.
+- The first run downloads about 90 MB and loading PyTorch adds roughly 1 GB of memory per
+  worker process. The Docker image installs the CPU build; this has not been built yet.
 
 ## Known limitations (Phase 4)
 
@@ -618,7 +818,7 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 - [x] **Phase 2:** Authentication (registration, login, logout, JWT in HttpOnly cookies, server-side sessions, CSRF protection, profile editing, protected routes, user isolation)
 - [x] **Phase 3:** Resume upload (PDF/DOCX validation and extraction), LLM-based structured profile extraction with grounding, background processing, and an editable candidate profile
 - [x] **Phase 4:** Job ingestion from permitted sources (Adzuna, Jooble, Greenhouse, Lever) with deduplication, a searchable jobs page, job details, and manual job input
-- [ ] **Phase 5:** Embeddings, pgvector retrieval, and hybrid match scoring with explanations
+- [x] **Phase 5:** Local embeddings, pgvector retrieval, and explainable job match scoring with a matches dashboard
 - [ ] **Phase 6:** ATS analyzer
 - [ ] **Phase 7:** LangGraph resume optimizer with factual validation and PDF/DOCX export
 - [ ] **Phase 8:** Application email drafting (user-initiated only) and application tracker

@@ -78,6 +78,7 @@ def ingest_jobs_task(
         user_id = None
 
     outcomes = run_job_ingestion(sources, run_trigger, user_id)
+    _queue_job_embeddings(outcomes)
     retry_sources = [outcome.source for outcome in outcomes if outcome.retryable]
     if retry_sources and self.request.retries < self.max_retries:
         countdown = 60 * 2**self.request.retries
@@ -87,3 +88,103 @@ def ingest_jobs_task(
             countdown=countdown,
         )
     return {outcome.source: outcome.status for outcome in outcomes}
+
+
+def _queue_job_embeddings(outcomes: list[Any]) -> None:
+    """After new or changed jobs were stored, embed them in the background so matching is ready."""
+    changed = sum(outcome.stats.get("created", 0) + outcome.stats.get("updated", 0) for outcome in outcomes)
+    if not changed or _settings.embedding_provider == "disabled":
+        return
+    try:
+        embed_jobs_task.apply_async(retry=False)
+    except Exception as exc:  # noqa: BLE001 - matching refreshes embed jobs too, so this is not fatal
+        logger.warning("Job embedding task could not be queued: error=%s", type(exc).__name__)
+
+
+# --------------------------------------------------------------------------- job matching (Phase 5)
+@celery_app.task(
+    name="careerpilot.matches.refresh",
+    bind=True,
+    # A redelivered or duplicate task is harmless: the run is claimed atomically (queued -> running).
+    acks_late=True,
+    reject_on_worker_lost=True,
+    ignore_result=True,
+    max_retries=_settings.match_task_max_retries,
+    soft_time_limit=_settings.match_task_time_limit_seconds,
+    time_limit=_settings.match_task_time_limit_seconds + 60,
+)
+def refresh_matches_task(self: Any, run_id: str) -> str:
+    """Recalculate one user's matches. The argument is a run id only, never profile data."""
+    from app.services.match_runtime import get_match_runtime
+    from app.services.matching_service import MatchRunner
+
+    try:
+        parsed = uuid.UUID(run_id)
+    except ValueError:
+        logger.error("Match refresh task received an invalid id")
+        return "invalid"
+    final_attempt = self.request.retries >= self.max_retries
+    outcome = MatchRunner(get_match_runtime()).process(parsed, final_attempt=final_attempt)
+    if outcome.status == "requeued":
+        countdown = 60 * 2**self.request.retries
+        logger.info("Retrying match refresh: run_id=%s code=%s countdown=%s", run_id, outcome.error_code, countdown)
+        raise self.retry(kwargs={"run_id": run_id}, countdown=countdown)
+    return outcome.status
+
+
+@celery_app.task(
+    name="careerpilot.matches.embed_jobs",
+    bind=True,
+    acks_late=True,
+    ignore_result=True,
+    max_retries=_settings.match_task_max_retries,
+    soft_time_limit=_settings.match_task_time_limit_seconds,
+    time_limit=_settings.match_task_time_limit_seconds + 60,
+)
+def embed_jobs_task(self: Any) -> dict[str, int]:
+    """Embed every listed job whose embedding is missing or out of date (idempotent)."""
+    from app.rag.embeddings import EmbeddingError
+    from app.services.embedding_service import EmbeddingService
+    from app.services.job_service import JobService
+    from app.services.match_runtime import get_match_runtime
+
+    runtime = get_match_runtime()
+    with runtime.session_factory() as session:
+        try:
+            stats = EmbeddingService(session, runtime.provider()).ensure_job_embeddings(
+                [JobService(session, now=runtime.now()).listed_condition()]
+            )
+        except EmbeddingError as exc:
+            session.rollback()
+            if exc.retryable and self.request.retries < self.max_retries:
+                raise self.retry(countdown=60 * 2**self.request.retries) from None
+            logger.error("Job embedding failed: code=%s", exc.code)
+            return {"checked": 0, "embedded": 0}
+    return {"checked": stats.checked, "embedded": stats.embedded}
+
+
+@celery_app.task(name="careerpilot.matches.refresh_stale", ignore_result=True)
+def refresh_stale_matches_task(limit: int = 200) -> int:
+    """Queue refreshes for users whose matches are older than a job or profile change."""
+    from app.models.job_match import MatchRunTrigger
+    from app.models.user import User
+    from app.services.match_runtime import get_match_runtime
+    from app.services.matching_service import ProfileNotReadyError, request_refresh, users_needing_refresh
+
+    runtime = get_match_runtime()
+    queued = 0
+    with runtime.session_factory() as session:
+        for user_id in users_needing_refresh(session, limit):
+            user = session.get(User, user_id)
+            if user is None or not user.is_active:
+                continue
+            try:
+                run, created = request_refresh(session, runtime, user, MatchRunTrigger.SCHEDULED)
+            except ProfileNotReadyError:
+                continue
+            if created:
+                refresh_matches_task.apply_async(kwargs={"run_id": str(run.id)}, retry=False)
+                queued += 1
+    if queued:
+        logger.info("Scheduled match refreshes queued: count=%s", queued)
+    return queued

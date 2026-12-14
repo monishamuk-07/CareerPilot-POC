@@ -29,6 +29,16 @@ for _name in ("GREENHOUSE_BOARDS", "LEVER_SITES", "ADZUNA_APP_ID", "ADZUNA_APP_K
     os.environ[_name] = ""
 os.environ["JOB_INGESTION_MODE"] = "inline"
 os.environ["JOB_PROVIDER_MIN_INTERVAL_SECONDS"] = "0"
+# Job matching: never load a real embedding model; tests inject a deterministic fake.
+# Refreshes requested through the API run inline. Default weights, whatever a developer's .env says.
+os.environ["EMBEDDING_PROVIDER"] = "disabled"
+os.environ["MATCH_PROCESSING_MODE"] = "inline"
+os.environ["MATCH_AUTO_REFRESH_INTERVAL_MINUTES"] = "0"
+for _name, _value in (("MATCH_WEIGHT_SEMANTIC", "0.6"), ("MATCH_WEIGHT_SKILLS", "0.3"),
+                      ("MATCH_WEIGHT_EXPERIENCE", "0.1"), ("MATCH_UNKNOWN_COMPONENT_SCORE", "50"),
+                      ("MATCH_SEMANTIC_FLOOR", "0.25"), ("MATCH_SEMANTIC_CEILING", "0.90"),
+                      ("MATCH_CANDIDATE_POOL", "300")):
+    os.environ[_name] = _value
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-long-enough-1234"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
 os.environ["COOKIE_SECURE"] = "false"  # TestClient talks plain HTTP
@@ -57,9 +67,11 @@ from app.job_sources.base import JobProvider  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 from app.services.job_runtime import JobRuntime, get_job_runtime  # noqa: E402
+from app.services.match_runtime import MatchRuntime, get_match_runtime  # noqa: E402
 from app.services.resume_runtime import ResumeRuntime, get_resume_runtime  # noqa: E402
 from app.storage import LocalFileStorage  # noqa: E402
 from app.tests.fakes import FakeLLMProvider  # noqa: E402
+from app.tests.match_factories import FakeEmbeddingProvider  # noqa: E402
 
 TEST_DATABASE_URL: str | None = os.environ.get("TEST_DATABASE_URL")
 USING_POSTGRES = bool(TEST_DATABASE_URL)
@@ -168,8 +180,22 @@ def job_runtime(session_factory: sessionmaker[Session], job_providers: dict[str,
 
 
 @pytest.fixture
+def fake_embedder() -> FakeEmbeddingProvider:
+    """Deterministic embedding provider (no model, no network)."""
+    return FakeEmbeddingProvider()
+
+
+@pytest.fixture
+def match_runtime(session_factory: sessionmaker[Session], fake_embedder: FakeEmbeddingProvider) -> MatchRuntime:
+    return MatchRuntime(settings=get_settings(), session_factory=session_factory, provider_factory=lambda: fake_embedder)
+
+
+@pytest.fixture
 def make_client(
-    session_factory: sessionmaker[Session], resume_runtime: ResumeRuntime, job_runtime: JobRuntime
+    session_factory: sessionmaker[Session],
+    resume_runtime: ResumeRuntime,
+    job_runtime: JobRuntime,
+    match_runtime: MatchRuntime,
 ) -> Iterator[Callable[[], TestClient]]:
     """Build independent HTTP clients (separate cookie jars = separate browsers)."""
 
@@ -183,6 +209,7 @@ def make_client(
     app.dependency_overrides[get_db] = _get_test_db
     app.dependency_overrides[get_resume_runtime] = lambda: resume_runtime
     app.dependency_overrides[get_job_runtime] = lambda: job_runtime
+    app.dependency_overrides[get_match_runtime] = lambda: match_runtime
     clients: list[TestClient] = []
 
     def _factory() -> TestClient:
@@ -197,6 +224,7 @@ def make_client(
     app.dependency_overrides.pop(get_db, None)
     app.dependency_overrides.pop(get_resume_runtime, None)
     app.dependency_overrides.pop(get_job_runtime, None)
+    app.dependency_overrides.pop(get_match_runtime, None)
 
 
 @pytest.fixture

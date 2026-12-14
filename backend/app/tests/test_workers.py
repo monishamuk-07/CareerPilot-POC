@@ -30,3 +30,13 @@ def test_job_ingestion_task_is_registered_and_scheduled() -> None:
     schedule = celery_app.conf.beat_schedule["ingest-jobs"]
     assert schedule["task"] == "careerpilot.jobs.ingest"
     assert schedule["kwargs"] == {"trigger": "scheduled"}
+
+
+def test_matching_tasks_are_registered_with_limits_and_retries() -> None:
+    refresh = celery_app.tasks["careerpilot.matches.refresh"]
+    assert refresh.acks_late and refresh.max_retries >= 0
+    assert refresh.soft_time_limit and refresh.time_limit > refresh.soft_time_limit
+    assert "careerpilot.matches.embed_jobs" in celery_app.tasks
+    assert "careerpilot.matches.refresh_stale" in celery_app.tasks
+    # The periodic stale-match refresh is off unless MATCH_AUTO_REFRESH_INTERVAL_MINUTES is set.
+    assert "refresh-stale-matches" not in celery_app.conf.beat_schedule

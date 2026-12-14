@@ -1,6 +1,6 @@
 "use client";
 
-import { Briefcase, FileText, IdCard, LayoutDashboard, LogOut, UserRound } from "lucide-react";
+import { Briefcase, FileText, IdCard, LayoutDashboard, LogOut, Sparkles, UserRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -15,6 +15,7 @@ const NAV_ITEMS = [
   { href: "/resumes", label: "Resumes", icon: FileText },
   { href: "/candidate-profile", label: "Career profile", icon: IdCard },
   { href: "/jobs", label: "Jobs", icon: Briefcase },
+  { href: "/matches", label: "Matches", icon: Sparkles },
   { href: "/profile", label: "Account", icon: UserRound },
 ] as const;
 
