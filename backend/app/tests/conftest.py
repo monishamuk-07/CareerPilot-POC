@@ -1,8 +1,16 @@
 """Shared pytest fixtures.
 
 Environment variables are set BEFORE the application is imported, so the tests
-never depend on a developer's personal .env file. Set TEST_DATABASE_URL to run
-the integration tests against a real PostgreSQL database.
+never depend on a developer's personal .env file.
+
+Database strategy
+-----------------
+* Default: API tests run against an in-memory SQLite database created from the
+  ORM metadata. Fast, needs no services, but it is NOT PostgreSQL.
+* ``TEST_DATABASE_URL`` set: the same API tests run against that PostgreSQL
+  database, whose schema is built by the real Alembic migrations, and the
+  ``integration`` tests are enabled. Use a dedicated, disposable database:
+  rows are deleted after every test and the migration test drops tables.
 """
 
 import os
@@ -11,22 +19,117 @@ import os
 os.environ["APP_ENV"] = "test"
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-long-enough-1234"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
+os.environ["COOKIE_SECURE"] = "false"  # TestClient talks plain HTTP
 os.environ["DATABASE_URL"] = os.environ.get(
     "TEST_DATABASE_URL",
-    # Unreachable on purpose: unit tests must not require a running database.
+    # Unreachable on purpose: nothing may silently use a developer database.
     "postgresql+psycopg://careerpilot:careerpilot@127.0.0.1:1/careerpilot_unreachable",
 )
 
-from collections.abc import Iterator  # noqa: E402
+from collections.abc import Callable, Iterator  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any  # noqa: E402
 
 import pytest  # noqa: E402
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import Engine, create_engine, event  # noqa: E402
+from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
 
+from app.core.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import Base  # noqa: E402
+
+TEST_DATABASE_URL: str | None = os.environ.get("TEST_DATABASE_URL")
+USING_POSTGRES = bool(TEST_DATABASE_URL)
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+requires_postgres = pytest.mark.skipif(
+    not USING_POSTGRES, reason="Set TEST_DATABASE_URL to run PostgreSQL integration tests"
+)
+
+
+def alembic_config() -> Config:
+    """Alembic configuration pointing at this repository's migrations."""
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    return config
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection: Any, _record: Any) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+@pytest.fixture(scope="session")
+def db_engine() -> Iterator[Engine]:
+    """One engine per test run, with the full schema in place."""
+    if USING_POSTGRES:
+        assert TEST_DATABASE_URL is not None
+        command.upgrade(alembic_config(), "head")
+        engine = create_engine(TEST_DATABASE_URL, pool_pre_ping=True)
+    else:
+        engine = create_engine(
+            "sqlite+pysqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,  # one shared connection keeps the in-memory DB alive
+        )
+        event.listen(engine, "connect", _enable_sqlite_foreign_keys)
+        Base.metadata.create_all(engine)
+    yield engine
+    engine.dispose()
 
 
 @pytest.fixture
-def client() -> Iterator[TestClient]:
+def session_factory(db_engine: Engine) -> Iterator[sessionmaker[Session]]:
+    """Session factory for one test; every table is emptied afterwards."""
+    factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
+    yield factory
+    with db_engine.begin() as connection:
+        for table in reversed(Base.metadata.sorted_tables):
+            connection.execute(table.delete())
+
+
+@pytest.fixture
+def db(session_factory: sessionmaker[Session]) -> Iterator[Session]:
+    """A session for arranging and inspecting data directly in tests."""
+    session = session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def make_client(session_factory: sessionmaker[Session]) -> Iterator[Callable[[], TestClient]]:
+    """Build independent HTTP clients (separate cookie jars = separate browsers)."""
+
+    def _get_test_db() -> Iterator[Session]:
+        session = session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = _get_test_db
+    clients: list[TestClient] = []
+
+    def _factory() -> TestClient:
+        test_client = TestClient(app)
+        test_client.__enter__()
+        clients.append(test_client)
+        return test_client
+
+    yield _factory
+    for test_client in clients:
+        test_client.__exit__(None, None, None)
+    app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.fixture
+def client(make_client: Callable[[], TestClient]) -> TestClient:
     """Provide an HTTP test client bound to the FastAPI application."""
-    with TestClient(app) as test_client:
-        yield test_client
+    return make_client()
