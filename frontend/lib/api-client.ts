@@ -105,3 +105,47 @@ export async function apiRequest<T>(
   if (!response.ok) throw toApiError(response.status, payload);
   return payload as T;
 }
+
+/**
+ * Multipart upload with progress reporting. fetch() cannot report upload progress,
+ * so this uses XMLHttpRequest with the same CSRF and error handling as apiRequest.
+ */
+export function apiUpload<T>(
+  path: string,
+  form: FormData,
+  options: { onProgress?: (fraction: number) => void; signal?: AbortSignal } = {},
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}${path}`);
+    xhr.setRequestHeader("Accept", "application/json");
+    const csrfToken = readCookie(CSRF_COOKIE);
+    if (csrfToken) xhr.setRequestHeader(CSRF_HEADER, csrfToken);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) options.onProgress?.(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      let payload: unknown = null;
+      try {
+        payload = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        payload = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(payload as T);
+      else reject(toApiError(xhr.status, payload));
+    };
+    xhr.onerror = () =>
+      reject(new ApiError(0, "Cannot reach CareerPilot. Check your connection and try again."));
+    xhr.onabort = () => reject(new ApiError(0, "Upload cancelled."));
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        reject(new ApiError(0, "Upload cancelled."));
+        return;
+      }
+      options.signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    }
+    xhr.send(form);
+  });
+}

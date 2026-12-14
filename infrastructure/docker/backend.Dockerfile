@@ -16,8 +16,12 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 # Copy the application source (secrets and local env files are excluded by .dockerignore).
 COPY backend/ ./
 
-# Run as a non-root user in production images.
-RUN useradd --create-home --uid 1000 appuser && chown -R appuser /app
+# Run as a non-root user in production images. The private resume storage directory is
+# created here so a fresh named volume mounted on it inherits appuser ownership.
+RUN useradd --create-home --uid 1000 appuser \
+    && mkdir -p /app/storage/resumes \
+    && chmod 700 /app/storage /app/storage/resumes \
+    && chown -R appuser /app
 USER appuser
 
 EXPOSE 8000

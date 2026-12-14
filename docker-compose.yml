@@ -1,7 +1,7 @@
 # CareerPilot local stack.
 #   Copy .env.example to .env first, then:  docker compose up --build
 #
-# Services (Phase 1): db (PostgreSQL + pgvector), redis, backend (API), worker (Celery).
+# Services: db (PostgreSQL + pgvector), redis, backend (API), worker (Celery resume processing).
 # The Next.js frontend joins this file in the frontend phase.
 
 name: careerpilot
@@ -47,8 +47,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-careerpilot}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-careerpilot}
       REDIS_URL: redis://redis:6379/0
+      # The API stores uploads and the worker reads them: both mount the same private volume.
+      RESUME_STORAGE_DIR: /app/storage/resumes
     ports:
       - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - resume_storage:/app/storage/resumes
     depends_on:
       db:
         condition: service_healthy
@@ -64,7 +68,11 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-careerpilot}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-careerpilot}
       REDIS_URL: redis://redis:6379/0
+      # The API stores uploads and the worker reads them: both mount the same private volume.
+      RESUME_STORAGE_DIR: /app/storage/resumes
     command: celery -A app.workers.celery_app worker --loglevel=info
+    volumes:
+      - resume_storage:/app/storage/resumes
     depends_on:
       db:
         condition: service_healthy
@@ -74,3 +82,5 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  # Uploaded resumes (private; never served by the frontend).
+  resume_storage:

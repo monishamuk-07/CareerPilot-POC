@@ -45,3 +45,24 @@ def set_access_token(client: TestClient, token: str) -> None:
     """Replace the client's access cookie (used to replay or forge tokens)."""
     client.cookies.delete(ACCESS_COOKIE_NAME)
     client.cookies.set(ACCESS_COOKIE_NAME, token)
+
+
+RESUMES = "/api/v1/resumes"
+PROFILES = "/api/v1/profiles"
+PDF_MIME = "application/pdf"
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def upload(
+    client: TestClient,
+    data: bytes,
+    filename: str = "resume.pdf",
+    content_type: str = PDF_MIME,
+    *,
+    csrf: bool = True,
+) -> Any:
+    """Upload a file through the public API, as the browser does (multipart + CSRF header)."""
+    headers = csrf_headers(client) if csrf else {}
+    return client.post(
+        f"{RESUMES}/upload", files={"file": (filename, data, content_type)}, headers=headers
+    )

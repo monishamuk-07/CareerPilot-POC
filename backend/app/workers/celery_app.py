@@ -25,4 +25,10 @@ celery_app.conf.update(
     enable_utc=True,
     task_track_started=True,
     task_acks_late=True,
+    # One task at a time per worker process: resume processing is slow and memory-heavy.
+    worker_prefetch_multiplier=1,
+    # Fail fast when Redis is unreachable so an upload request is not held open.
+    broker_connection_timeout=5,
+    broker_transport_options={"socket_connect_timeout": 5, "socket_timeout": 10},
+    redis_socket_connect_timeout=5,
 )
