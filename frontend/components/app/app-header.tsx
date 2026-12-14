@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, IdCard, LayoutDashboard, LogOut, UserRound } from "lucide-react";
+import { Briefcase, FileText, IdCard, LayoutDashboard, LogOut, UserRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -14,8 +14,13 @@ const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/resumes", label: "Resumes", icon: FileText },
   { href: "/candidate-profile", label: "Career profile", icon: IdCard },
+  { href: "/jobs", label: "Jobs", icon: Briefcase },
   { href: "/profile", label: "Account", icon: UserRound },
 ] as const;
+
+function isActive(pathname: string, href: string): boolean {
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
 
 export function AppHeader() {
   const pathname = usePathname();
@@ -41,7 +46,7 @@ export function AppHeader() {
           <Logo href="/dashboard" />
           <nav aria-label="Main" className="hidden items-center gap-1 sm:flex">
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
-              const active = pathname === href;
+              const active = isActive(pathname, href);
               return (
                 <Link
                   key={href}
@@ -76,15 +81,15 @@ export function AppHeader() {
           </Button>
         </div>
       </div>
-      <nav aria-label="Main mobile" className="flex gap-1 border-t border-slate-100 px-4 py-2 sm:hidden">
+      <nav aria-label="Main mobile" className="flex gap-1 overflow-x-auto border-t border-slate-100 px-4 py-2 sm:hidden">
         {NAV_ITEMS.map(({ href, label }) => (
           <Link
             key={href}
             href={href}
-            aria-current={pathname === href ? "page" : undefined}
+            aria-current={isActive(pathname, href) ? "page" : undefined}
             className={cn(
-              "flex-1 rounded-lg px-3 py-2 text-center text-sm font-medium",
-              pathname === href ? "bg-blue-50 text-blue-700" : "text-slate-600",
+              "flex-1 shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-center text-sm font-medium",
+              isActive(pathname, href) ? "bg-blue-50 text-blue-700" : "text-slate-600",
             )}
           >
             {label}

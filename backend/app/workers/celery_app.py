@@ -2,6 +2,8 @@
 
 Start a worker from the ``backend`` folder with:
     celery -A app.workers.celery_app worker --loglevel=info
+Scheduled job ingestion also needs the beat scheduler:
+    celery -A app.workers.celery_app beat --loglevel=info
 """
 
 from celery import Celery
@@ -32,3 +34,15 @@ celery_app.conf.update(
     broker_transport_options={"socket_connect_timeout": 5, "socket_timeout": 10},
     redis_socket_connect_timeout=5,
 )
+
+# Scheduled job ingestion (needs `celery beat`). JOB_INGEST_INTERVAL_MINUTES=0 turns it off.
+if _settings.job_ingest_interval_minutes > 0:
+    celery_app.conf.beat_schedule = {
+        "ingest-jobs": {
+            "task": "careerpilot.jobs.ingest",
+            "schedule": float(_settings.job_ingest_interval_minutes * 60),
+            "kwargs": {"trigger": "scheduled"},
+            # A run that has not started within one interval is skipped, not piled up.
+            "options": {"expires": float(_settings.job_ingest_interval_minutes * 60)},
+        }
+    }

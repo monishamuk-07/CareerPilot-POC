@@ -1,6 +1,6 @@
 """Migration tests.
 
-* SQLite: runs migrations 0002 and 0003 (0001 needs the PostgreSQL ``vector``
+* SQLite: runs migrations 0002 to 0004 (0001 needs the PostgreSQL ``vector``
   extension), checks the result matches the ORM models, then reverses them.
 * PostgreSQL (integration, needs TEST_DATABASE_URL): full downgrade/upgrade
   round trips through the real migration chain.
@@ -25,6 +25,7 @@ from app.tests.conftest import BACKEND_DIR, alembic_config, requires_postgres
 VERSIONS_DIR = BACKEND_DIR / "alembic" / "versions"
 PHASE2_TABLES = {"users", "auth_sessions"}
 PHASE3_TABLES = {"resumes", "resume_extractions", "candidate_profiles"}
+PHASE4_TABLES = {"jobs", "job_source_listings", "job_ingestion_runs"}
 
 
 def _load_migration(filename: str) -> ModuleType:
@@ -53,10 +54,11 @@ def _drift(context: MigrationContext) -> list[object]:
     ]
 
 
-def test_migration_chain_is_linear_and_ends_at_0003() -> None:
+def test_migration_chain_is_linear_and_ends_at_0004() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0003_resume_intelligence"]
+    assert script.get_heads() == ["0004_job_discovery"]
+    assert script.get_revision("0004_job_discovery").down_revision == "0003_resume_intelligence"
     assert script.get_revision("0003_resume_intelligence").down_revision == "0002_users_auth_sessions"
     assert script.get_revision("0002_users_auth_sessions").down_revision == "0001_enable_pgvector"
 
@@ -64,14 +66,16 @@ def test_migration_chain_is_linear_and_ends_at_0003() -> None:
 def test_migrations_match_models_and_are_reversible(sqlite_connection: Connection) -> None:
     phase2 = _load_migration("0002_create_users_and_auth_sessions.py")
     phase3 = _load_migration("0003_create_resume_intelligence_tables.py")
+    phase4 = _load_migration("0004_create_job_discovery_tables.py")
     context = MigrationContext.configure(sqlite_connection, opts={"target_metadata": Base.metadata})
 
     with Operations.context(context):
         phase2.upgrade()
         phase3.upgrade()
+        phase4.upgrade()
 
     inspector = inspect(sqlite_connection)
-    assert PHASE2_TABLES | PHASE3_TABLES <= set(inspector.get_table_names())
+    assert PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES <= set(inspector.get_table_names())
     user_indexes = {ix["name"]: ix for ix in inspector.get_indexes("users")}
     assert user_indexes["ix_users_email"]["unique"] == 1
     session_fk = inspector.get_foreign_keys("auth_sessions")[0]
@@ -92,8 +96,23 @@ def test_migrations_match_models_and_are_reversible(sqlite_connection: Connectio
     unique = {tuple(uc["column_names"]) for uc in inspector.get_unique_constraints("resume_extractions")}
     assert ("resume_id",) in unique
 
+    job_unique = {tuple(uc["column_names"]) for uc in inspector.get_unique_constraints("jobs")}
+    assert ("source", "source_job_id") in job_unique
+    listing_unique = {tuple(uc["column_names"]) for uc in inspector.get_unique_constraints("job_source_listings")}
+    assert ("source", "source_job_id") in listing_unique
+    run_indexes = {ix["name"]: ix for ix in inspector.get_indexes("job_ingestion_runs")}
+    assert run_indexes["uq_job_ingestion_runs_one_running"]["unique"] == 1
+    assert "is_admin" in {column["name"] for column in inspector.get_columns("users")}
+
     # No table, column, index, or nullability drift between migrations and models.
     assert _drift(context) == []
+
+    with Operations.context(context):
+        phase4.downgrade()
+    remaining = set(inspect(sqlite_connection).get_table_names())
+    assert not (PHASE4_TABLES & remaining)
+    assert PHASE2_TABLES | PHASE3_TABLES <= remaining
+    assert "is_admin" not in {column["name"] for column in inspect(sqlite_connection).get_columns("users")}
 
     with Operations.context(context):
         phase3.downgrade()
@@ -111,6 +130,8 @@ def test_migrations_match_models_and_are_reversible(sqlite_connection: Connectio
 def test_postgres_migrations_round_trip() -> None:
     config = alembic_config()
 
+    command.downgrade(config, "0003_resume_intelligence")
+    command.upgrade(config, "head")
     command.downgrade(config, "0002_users_auth_sessions")
     command.upgrade(config, "head")
     command.downgrade(config, "0001_enable_pgvector")

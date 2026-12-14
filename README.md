@@ -2,11 +2,11 @@
 
 AI-powered job discovery, resume intelligence, and career management platform.
 
-> **Status: Phase 3 (resume intelligence) implemented.** Users can register, sign in,
-> upload a PDF or DOCX resume, have it parsed and turned into a structured candidate
-> profile by a configurable LLM, and review and correct that profile. Job ingestion,
-> matching, ATS analysis, tailoring, and the application tracker are planned for later
-> phases.
+> **Status: Phase 4 (job discovery) implemented.** Users can register, sign in,
+> upload a PDF or DOCX resume and review the structured candidate profile extracted from it,
+> browse and filter jobs ingested from official job APIs (Greenhouse, Lever, Adzuna, Jooble),
+> and add job descriptions they found elsewhere. Matching, ATS analysis, tailoring, and the
+> application tracker are planned for later phases.
 
 ## Repository layout
 
@@ -14,9 +14,9 @@ AI-powered job discovery, resume intelligence, and career management platform.
 CareerPilot-POC/
 ├── frontend/              Next.js 16 (App Router) + TypeScript + Tailwind 4
 │   ├── app/(auth)/        /login, /register
-│   ├── app/(app)/         /dashboard, /resumes, /candidate-profile, /profile (signed-in area)
-│   ├── components/        UI primitives, auth forms, app shell, resumes, candidate profile
-│   ├── lib/               API client, auth/resume/profile APIs, validation
+│   ├── app/(app)/         /dashboard, /resumes, /candidate-profile, /jobs, /profile (signed-in area)
+│   ├── components/        UI primitives, auth forms, app shell, resumes, candidate profile, jobs
+│   ├── lib/               API client, auth/resume/profile/job APIs, validation, formatting
 │   ├── types/             Shared TypeScript types
 │   └── proxy.ts           Redirects signed-out visitors away from private pages
 ├── backend/               FastAPI API, Celery worker, Alembic migrations
@@ -33,13 +33,16 @@ CareerPilot-POC/
 │   │   ├── parsers/       File validation, PDF (PyMuPDF) and DOCX (python-docx) text extraction
 │   │   ├── llm/           LLM provider adapters (OpenAI-compatible, Ollama)
 │   │   ├── storage/       Private file storage (local filesystem backend)
-│   │   ├── workers/       Celery app and background tasks
+│   │   ├── job_sources/   Job provider adapters (Greenhouse, Lever, Adzuna, Jooble) and a safe HTTP client
+│   │   ├── job_discovery/ HTML cleaning, URL safety, normalization, attribute/skill extraction, dedup rules
+│   │   ├── workers/       Celery app, background tasks, and the beat schedule
+│   │   ├── cli.py         Operator commands (ingest-jobs, list-sources, set-admin)
 │   │   └── tests/         Pytest suite
 │   ├── alembic/           Database migrations
 │   ├── requirements.txt
 │   └── requirements-dev.txt
 ├── infrastructure/docker/ Dockerfiles
-├── docker-compose.yml     db (pgvector), redis, backend, worker
+├── docker-compose.yml     db (pgvector), redis, backend, worker, beat
 ├── .env.example           Configuration template (placeholders only)
 └── README.md
 ```
@@ -139,6 +142,16 @@ in progress is lost if the API restarts, and long LLM calls share the API's thre
 If Celery mode is set but Redis is unreachable, the upload is still stored and the resume
 is marked `failed` with `queue_unavailable`. Use **Retry** once the worker is running.
 
+The same worker runs job ingestion. Scheduled ingestion also needs **one** beat process:
+
+```powershell
+celery -A app.workers.celery_app beat --loglevel=info
+```
+
+`JOB_INGEST_INTERVAL_MINUTES` sets the schedule (default 360; `0` turns it off). Without
+Redis, set `JOB_INGESTION_MODE=inline` and run ingestion from the CLI (see
+[Job discovery](#job-discovery-architecture)).
+
 ## Database migrations
 
 ```powershell
@@ -146,6 +159,7 @@ cd backend
 .\.venv\Scripts\Activate.ps1
 alembic upgrade head                      # apply all migrations
 alembic current                           # show the applied revision
+alembic downgrade 0003_resume_intelligence # undo Phase 4 (drops the job tables and users.is_admin)
 alembic downgrade 0002_users_auth_sessions # undo Phase 3 (drops the three resume tables)
 alembic downgrade 0001_enable_pgvector    # undo Phase 2 (drops users and auth_sessions)
 alembic revision -m "describe change"     # create a new migration
@@ -156,6 +170,7 @@ alembic revision -m "describe change"     # create a new migration
 | `0001_enable_pgvector` | Enables the `vector` extension. Needs the `pgvector/pgvector` image, which the Compose file uses. |
 | `0002_users_auth_sessions` | Creates `users` (unique lower-case email, Argon2id hash, `is_active`, timestamps) and `auth_sessions` (one row per login; cascades when a user is deleted). Fully reversible. |
 | `0003_resume_intelligence` | Creates `resumes` (file metadata, private storage key, status, error code, extracted text), `resume_extractions` (one validated extraction per resume, JSON/JSONB, schema version, model, warnings) and `candidate_profiles` (one per user: AI data plus `user_overrides`). Rows cascade from `users`; an extraction can only reference a resume of the same user (composite foreign key). Fully reversible. Downgrading deletes the rows but not the stored files. |
+| `0004_job_discovery` | Adds `users.is_admin` (default false) and creates `jobs` (canonical job record; unique `(source, source_job_id)`; check constraints on enums, ranges and ownership; indexes for active/newest, owner, dedup key, canonical URL hash, content hash, country, expiry), `job_source_listings` (one row per provider listing, linked to a canonical job, unique `(source, source_job_id)`) and `job_ingestion_runs` (per-source run history and statistics; a partial unique index allows only one running run per source). Fully reversible. |
 
 ## Run the full stack with Docker Compose
 
@@ -179,8 +194,10 @@ The API and worker share the named volume `resume_storage` at `/app/storage/resu
 worker can read files the API stored. To reach an Ollama server on the host from Compose,
 set `LLM_BASE_URL=http://host.docker.internal:11434`.
 
-> The Compose and Dockerfile changes for Phase 3 have not been run yet (Docker was not
-> available when they were written). Treat them as untested.
+The `beat` service sends the periodic job-ingestion task. Run exactly one beat instance.
+
+> The Compose and Dockerfile changes for Phases 3 and 4 have not been run yet (Docker was
+> not available when they were written). Treat them as untested.
 
 ## Tests
 
@@ -196,14 +213,19 @@ The suite has three kinds of tests:
 
 | Kind | Files | Needs |
 |---|---|---|
-| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py` | Nothing |
-| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
+| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py` | Nothing |
+| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
 | PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py` | A live PostgreSQL with pgvector |
 
 No test calls a real LLM or needs Redis. LLM answers come from a fake provider
 (`app/tests/fakes.py`); HTTP adapters are tested against a mocked transport; resumes are
 processed inline; uploaded files go to a temporary folder. Test PDFs and DOCX files are
 generated in code (`app/tests/resume_factories.py`).
+
+No test calls a job provider. Provider adapters are tested against an `httpx.MockTransport`
+with payloads shaped like each provider's documented response; the ingestion pipeline and
+API use a fake provider (`app/tests/job_factories.py`). Celery retry behaviour is tested
+with eager tasks.
 
 When `TEST_DATABASE_URL` is set, the API tests also switch to PostgreSQL, with the schema built by the real Alembic migrations, and the integration tests run. **Use a dedicated, disposable database:** rows are deleted after each test, and the migration test drops and recreates tables.
 
@@ -349,6 +371,128 @@ Real Ollama and OpenAI calls were not part of the automated tests.
 - Deleting a resume removes its file, text, and extraction. If it was the profile's source,
   the profile keeps the user's own edits and falls back to the newest remaining resume that has an extraction.
 
+## Job discovery architecture
+
+CareerPilot collects jobs only through official APIs and public job-board feeds. It does not
+scrape LinkedIn, Indeed, Naukri, or any other site, and it never bypasses authentication,
+CAPTCHAs, or access restrictions. No jobs are bundled with the app: until a source is
+configured, the Jobs page is empty apart from jobs you add yourself.
+
+```
+celery beat / CLI / "Sync now" ──► ingestion task (one run per source at a time)
+   │
+   ▼ for each configured feed
+provider adapter ── ProviderHttpClient (timeouts, retries + backoff, Retry-After,
+   │                 throttle, size cap, no redirects, keys never logged)
+   ▼
+validate items ──► normalize (clean HTML, title/company keys, country, type,
+   │                 workplace, salary, experience, skills, sections)
+   ▼
+dedupe ──► upsert jobs + job_source_listings ──► mark removed/stale/expired listings
+   │
+   ▼
+job_ingestion_runs (status, counters, per-feed errors, last successful sync)
+```
+
+### Providers
+
+| Source | Kind | Access | What CareerPilot reads | Notes |
+|---|---|---|---|---|
+| Greenhouse | Employer job board | Public Job Board API, no key | `boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true` | Full descriptions. Each board is a complete snapshot. |
+| Lever | Employer job board | Public Postings API, no key | `api.lever.co/v0/postings/{site}?mode=json` (or `api.eu.lever.co`) | Full descriptions; paginated with `skip`/`limit`. The response has no company name, so the configured display name (or the site name) is used. |
+| Adzuna | Job search API | `app_id` + `app_key` | `api.adzuna.com/v1/api/jobs/{country}/search/{page}` | Description snippets only. Listings must credit Adzuna (the UI shows "Jobs by Adzuna" with a link). Commercial use needs a licence from Adzuna. The pay period is not returned, so it is shown as not stated. |
+| Jooble | Job search API | API key (one per country domain) | `POST https://jooble.org/api/{key}` | Snippets only, small daily quota. The `updated` field is not a posting date, so posting dates are left empty. Listings credit Jooble. |
+
+Provider keys are read from the environment on the server only. They are never returned by
+the API or sent to the browser, and HTTP client logging is lowered to `WARNING` because
+Adzuna and Jooble put keys in request URLs. If a provider has no credentials, it is shown as
+"not configured" and skipped.
+
+**Live integration status:** the adapters have been tested only against mocked responses
+built from each provider's documentation. None has been run against the live service yet.
+
+### Configuring sources
+
+In `.env` (see `.env.example` for every option):
+
+```dotenv
+GREENHOUSE_BOARDS=exampleco=Example Co,otherco     # board tokens from boards.greenhouse.io/<token>
+LEVER_SITES=examplesite=Example Inc                # site names from jobs.lever.co/<site>
+ADZUNA_APP_ID=<your app id>
+ADZUNA_APP_KEY=<your app key>
+ADZUNA_COUNTRY=gb
+ADZUNA_KEYWORDS=python developer,data engineer      # one feed per keyword
+JOOBLE_API_KEY=<your key>
+JOOBLE_KEYWORDS=python developer
+```
+
+Only add Greenhouse boards and Lever sites whose public job boards you are allowed to use.
+
+### Running ingestion
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+python -m app.cli list-sources                  # which sources are configured
+python -m app.cli ingest-jobs                   # run all configured sources now
+python -m app.cli ingest-jobs --source lever    # one source
+python -m app.cli set-admin you@example.com     # let this user use "Sync now" in the UI
+python -m app.cli set-admin you@example.com --revoke
+```
+
+Operator access (`users.is_admin`) can only be granted from the CLI. Operators see a
+**Sync now** button on `/jobs/sources`, which calls `POST /api/v1/jobs/ingest`.
+
+### Reliability rules
+
+- A provider failure never deletes or deactivates existing jobs. The run is recorded as
+  `failed` or `partial` with per-feed error codes, and retryable failures (timeouts, 429,
+  5xx) are retried by Celery with exponential backoff.
+- Greenhouse and Lever boards are complete snapshots: a listing missing from a successful,
+  complete fetch is marked **no longer listed**. An empty response for a board that had three
+  or more active jobs is treated as suspicious and ignored.
+- Search APIs (Adzuna, Jooble) are not snapshots: their listings are marked no longer listed
+  only after `JOB_STALE_AFTER_DAYS` without being seen again.
+- Jobs past their stated closing date are never shown as active.
+- Nothing is deleted by ingestion. Inactive jobs stay reachable by link and are labelled.
+- Only one run per source can be in progress; stale runs are marked abandoned.
+
+### Deduplication
+
+Each provider listing is stored in `job_source_listings` and linked to one canonical row in
+`jobs`, so attribution to every source is kept. Matching runs in this order and stops at the
+first hit:
+
+1. **Same source and source job id**: the same listing; it is updated.
+2. **Same canonical application URL** (tracking parameters, `www.`, fragments and a trailing
+   `/apply` removed), unless the two records conflict.
+3. **Same normalized company and title** (legal suffixes, gender markers, seniority
+   abbreviations and location suffixes normalized) **and matching description** (identical
+   content fingerprint, or one description at least 80% contained in the other, with at
+   least 25 words).
+
+Two records are never merged when a known value conflicts on both sides: company,
+employment type, workplace type, country, minimum experience, or non-overlapping salary
+ranges in the same currency and period. A title and company match alone is not enough. The
+tests cover both duplicate detection and these false-positive guards.
+
+### Normalization and field provenance
+
+Extraction is deterministic (no LLM in this phase). Each job stores `field_sources`, which
+records whether a value came from the provider (`source`), was extracted from the
+description text (`extracted`), came from configuration (`config`), or was entered by the
+user (`user`). The UI shows extracted values with a note. Values that are not present are
+stored as empty and shown as **Not stated**, never guessed. Description HTML is converted to
+plain text on the server (scripts, styles and iframes are dropped with their content), and
+the frontend renders text only.
+
+### Manual jobs
+
+`POST /api/v1/jobs/manual` (the **Add a job** page) stores a pasted job description owned by
+the signed-in user. Only that user can see or delete it. Its application link is validated
+(http/https, public host, ports 80/443) but never fetched by the server, and it is shown as
+not verified.
+
 ## API endpoints
 
 All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:8000/docs>.
@@ -373,6 +517,14 @@ All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:800
 | DELETE | `/resumes/{id}` | Yes | Yes | 204, deletes file, text and extraction | 401, 403, 404, 409 still processing |
 | GET | `/profiles/me` | Yes | No | 200 candidate profile with per-field `source` | 401 |
 | PATCH | `/profiles/me` | Yes | Yes | 200 candidate profile | 401, 403, 422 |
+| GET | `/jobs` | Yes | No | 200 `{items, page, page_size, total, total_pages, sort}` | 401, 422 invalid filter, 429 |
+| GET | `/jobs/filters` | Yes | No | 200 available countries, sources, job types, workplaces and salary currencies with counts | 401 |
+| GET | `/jobs/sources` | Yes | No | 200 each source's configuration, active listings, last run and last successful sync | 401 |
+| GET | `/jobs/ingestion-status` | Yes | No | 200 recent ingestion runs with statistics | 401 |
+| POST | `/jobs/ingest` | Operator | Yes | 202 `{queued, skipped, mode}` | 400 unknown or unconfigured source, 401, 403 not an operator or bad CSRF, 429, 503 queue unavailable |
+| POST | `/jobs/manual` | Yes | Yes | 201 job (owned by you) | 401, 403, 409 limit reached, 413 too large, 422, 429 |
+| GET | `/jobs/{id}` | Yes | No | 200 job details with all sources | 401, 404 (including other users' manual jobs) |
+| DELETE | `/jobs/{id}` | Yes | Yes | 204 (your manual jobs only) | 401, 403 shared job or bad CSRF, 404 |
 
 Request bodies:
 
@@ -399,9 +551,38 @@ Resume responses contain `id`, `original_filename` (sanitised), `file_type`, `fi
 `can_retry`, timestamps, and whether the resume has an extraction or is the profile's source. They never contain the storage path or
 the extracted text.
 
-User responses contain `id`, `full_name`, `email`, `is_active`, `created_at`, and `updated_at`. They never contain the password hash.
+User responses contain `id`, `full_name`, `email`, `is_active`, `is_admin` (operator access, set only from the CLI), `created_at`, and `updated_at`. They never contain the password hash.
+
+`GET /jobs` query parameters: `q` (every word must appear in the title, company, or
+description), `location`, `country` (ISO code), `employment_type` and `workplace_type`
+(repeatable), `experience_min`, `experience_max`, `salary_min` with `salary_currency` and
+optional `salary_interval`, `posted_within_days`, `source` (repeatable), `scope`
+(`all` | `shared` | `mine`), `sort` (`newest` | `relevance`), `page` (from 1), and
+`page_size` (1–50). Unknown parameters are rejected. Only active, unexpired jobs are listed.
+
+Rate limits per user: 120 searches a minute, 30 manual jobs an hour, 10 ingestion requests
+an hour.
 
 When testing state-changing endpoints in Swagger UI, sign in first, then copy the `cp_csrf` cookie value into an `X-CSRF-Token` header.
+
+## Known limitations (Phase 4)
+
+- No provider has been tested against its live API yet; only mocked responses were used.
+- Rate limits are kept in memory, so each API process counts separately and they reset on
+  restart. A Redis-backed limiter is needed for multiple instances.
+- Search uses `LIKE` matching with simple relevance scoring, not a full-text index.
+- Two different providers ingesting the same new job at exactly the same moment can create
+  two records; the next run does not merge existing records retroactively.
+- Adzuna does not say whether a salary is yearly, monthly or hourly, so the period is shown as
+  not stated. Jooble provides no posting date. Lever provides no company name.
+- Search-API listings are marked no longer listed by a heuristic (not seen for
+  `JOB_STALE_AFTER_DAYS`), because those APIs do not report removals.
+- Adzuna's terms require attribution, and commercial use needs a licence.
+- Skill, experience and section extraction is lexical (a curated vocabulary and explicit
+  phrases). It misses skills outside the vocabulary and unusual wording.
+- Manual job descriptions are stored and shown as plain text; formatting is not kept.
+- PostgreSQL, Docker Compose (including the new `beat` service), a real Redis/Celery worker,
+  and the browser interface were not exercised by the automated tests in this phase.
 
 ## Known limitations (Phase 3)
 
@@ -436,7 +617,7 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 - [x] **Phase 1:** Backend skeleton, typed config, SQLAlchemy/Alembic wiring, Celery worker, Docker Compose, test harness
 - [x] **Phase 2:** Authentication (registration, login, logout, JWT in HttpOnly cookies, server-side sessions, CSRF protection, profile editing, protected routes, user isolation)
 - [x] **Phase 3:** Resume upload (PDF/DOCX validation and extraction), LLM-based structured profile extraction with grounding, background processing, and an editable candidate profile
-- [ ] **Phase 4:** Job ingestion from permitted sources (Adzuna, Jooble, Greenhouse, Lever) with deduplication
+- [x] **Phase 4:** Job ingestion from permitted sources (Adzuna, Jooble, Greenhouse, Lever) with deduplication, a searchable jobs page, job details, and manual job input
 - [ ] **Phase 5:** Embeddings, pgvector retrieval, and hybrid match scoring with explanations
 - [ ] **Phase 6:** ATS analyzer
 - [ ] **Phase 7:** LangGraph resume optimizer with factual validation and PDF/DOCX export

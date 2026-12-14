@@ -1,4 +1,4 @@
-"""Request body limit for the resume upload endpoint.
+"""Request body limits for the resume upload and manual job endpoints.
 
 FastAPI parses multipart bodies (spooling files to disk) before the endpoint
 runs, so the size limit has to be enforced earlier, at the ASGI layer:
@@ -29,10 +29,13 @@ class _BodyTooLarge(Exception):
 
 
 class UploadSizeLimitMiddleware:
-    def __init__(self, app: ASGIApp, *, path: str, max_file_bytes: int) -> None:
+    def __init__(
+        self, app: ASGIApp, *, path: str, max_file_bytes: int, too_large_message: str | None = None
+    ) -> None:
         self.app = app
         self.path = path
         self.max_file_bytes = max_file_bytes
+        self.custom_message = too_large_message
         self.max_body = max_file_bytes + MULTIPART_OVERHEAD_BYTES
         self.max_drain = self.max_body * DRAIN_FACTOR
 
@@ -101,6 +104,8 @@ class UploadSizeLimitMiddleware:
                 return True
 
     def _too_large_message(self) -> str:
+        if self.custom_message:
+            return self.custom_message
         return f"The file is larger than the {max(1, self.max_file_bytes // (1024 * 1024))} MB limit."
 
     @staticmethod
