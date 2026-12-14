@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.routes import auth, health, jobs, profiles, resumes, users
+from app.api.routes import auth, health, jobs, matches, profiles, resumes, users
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
@@ -11,3 +11,4 @@ api_router.include_router(users.router)
 api_router.include_router(resumes.router)
 api_router.include_router(profiles.router)
 api_router.include_router(jobs.router)
+api_router.include_router(matches.router)

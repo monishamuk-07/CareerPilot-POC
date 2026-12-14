@@ -5,6 +5,8 @@
     python -m app.cli list-sources                 # which sources are configured
     python -m app.cli set-admin ada@example.com    # allow a user to trigger ingestion in the UI
     python -m app.cli set-admin ada@example.com --revoke
+    python -m app.cli embed-jobs                   # embed listed jobs whose embedding is missing or stale
+    python -m app.cli match-user ada@example.com   # recalculate one user's matches now, synchronously
 """
 
 import argparse
@@ -17,8 +19,14 @@ from app.core.database import get_session_factory
 from app.core.logging import configure_logging
 from app.job_sources.registry import PROVIDER_NAMES, build_providers
 from app.models.job_ingestion_run import RunTrigger
+from app.models.job_match import MatchRunTrigger
 from app.models.user import User
+from app.rag.embeddings import EmbeddingError
+from app.services.embedding_service import EmbeddingService
 from app.services.job_ingestion import JobIngestionService
+from app.services.job_service import JobService
+from app.services.match_runtime import get_match_runtime
+from app.services.matching_service import MatchRunner, ProfileNotReadyError, request_refresh
 
 
 def _ingest(sources: list[str]) -> int:
@@ -55,6 +63,41 @@ def _set_admin(email: str, revoke: bool) -> int:
     return 0
 
 
+def _embed_jobs() -> int:
+    runtime = get_match_runtime()
+    with runtime.session_factory() as session:
+        try:
+            stats = EmbeddingService(session, runtime.provider()).ensure_job_embeddings(
+                [JobService(session, now=runtime.now()).listed_condition()]
+            )
+        except EmbeddingError as exc:
+            print(f"Embedding failed ({exc.code}): {exc.message}", file=sys.stderr)
+            return 1
+    print(f"Checked {stats.checked} listed jobs, embedded {stats.embedded}.")
+    return 0
+
+
+def _match_user(email: str) -> int:
+    runtime = get_match_runtime()
+    with runtime.session_factory() as session:
+        user = session.scalar(select(User).where(User.email == email.strip().lower()))
+        if user is None:
+            print("No user with that email address.", file=sys.stderr)
+            return 1
+        try:
+            run, created = request_refresh(session, runtime, user, MatchRunTrigger.CLI)
+        except ProfileNotReadyError:
+            print("That user's profile has nothing to match yet.", file=sys.stderr)
+            return 1
+        if not created:
+            print("A refresh for that user is already queued or running.", file=sys.stderr)
+            return 1
+        run_id = run.id
+    outcome = MatchRunner(runtime).process(run_id, final_attempt=True)
+    print(f"Match refresh {outcome.status}" + (f" ({outcome.error_code})" if outcome.error_code else ""))
+    return 0 if outcome.status == "succeeded" else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description="CareerPilot operator commands")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -64,6 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     admin = commands.add_parser("set-admin", help="Grant or revoke operator access")
     admin.add_argument("email")
     admin.add_argument("--revoke", action="store_true")
+    commands.add_parser("embed-jobs", help="Embed listed jobs for matching")
+    match_user = commands.add_parser("match-user", help="Recalculate one user's job matches now")
+    match_user.add_argument("email")
     args = parser.parse_args(argv)
 
     configure_logging(get_settings().log_level)
@@ -71,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
         return _ingest(args.source)
     if args.command == "list-sources":
         return _list_sources()
+    if args.command == "embed-jobs":
+        return _embed_jobs()
+    if args.command == "match-user":
+        return _match_user(args.email)
     return _set_admin(args.email, args.revoke)
 
 

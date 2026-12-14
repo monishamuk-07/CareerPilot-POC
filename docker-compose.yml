@@ -2,7 +2,8 @@
 #   Copy .env.example to .env first, then:  docker compose up --build
 #
 # Services: db (PostgreSQL + pgvector), redis, backend (API), worker (Celery: resume
-# processing and job ingestion), beat (Celery scheduler for periodic job ingestion).
+# processing, job ingestion and job matching), beat (Celery scheduler for periodic job
+# ingestion and the optional refresh of out-of-date matches).
 # The Next.js frontend joins this file in the frontend phase.
 
 name: careerpilot
@@ -54,6 +55,8 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - resume_storage:/app/storage/resumes
+      # Embedding model cache shared by the API and worker (downloaded on first use).
+      - model_cache:/app/.cache/huggingface
     depends_on:
       db:
         condition: service_healthy
@@ -74,6 +77,8 @@ services:
     command: celery -A app.workers.celery_app worker --loglevel=info
     volumes:
       - resume_storage:/app/storage/resumes
+      # Embedding model cache shared by the API and worker (downloaded on first use).
+      - model_cache:/app/.cache/huggingface
     depends_on:
       db:
         condition: service_healthy
@@ -101,3 +106,5 @@ volumes:
   redis_data:
   # Uploaded resumes (private; never served by the frontend).
   resume_storage:
+  # Hugging Face cache for the local embedding model.
+  model_cache:

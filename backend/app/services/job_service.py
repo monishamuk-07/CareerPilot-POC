@@ -91,6 +91,18 @@ class JobService:
         """Active and not past its expiry date."""
         return and_(Job.is_active.is_(True), or_(Job.expires_at.is_(None), Job.expires_at > self._now))
 
+    # Shared with job matching, so ownership and "listed" rules live in one place.
+    def visible_condition(self, user: User) -> ColumnElement[bool]:
+        """Shared provider jobs, plus manual jobs owned by ``user``."""
+        return self._visible(user)
+
+    def listed_condition(self) -> ColumnElement[bool]:
+        """Active and not past its expiry date."""
+        return self._listed()
+
+    def listing_counts(self, job_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+        return self._listing_counts(job_ids)
+
     def _get_visible(self, user: User, job_id: uuid.UUID) -> Job:
         job = self._db.scalar(select(Job).where(Job.id == job_id, self._visible(user)))
         if job is None:

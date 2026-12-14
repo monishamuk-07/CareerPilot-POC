@@ -1,0 +1,10 @@
+# Local embedding model for job matching (Phase 5).
+# Install with: pip install -r requirements-ml.txt
+#
+# PyTorch is large. Install the CPU-only build first so pip does not pull the
+# multi-gigabyte CUDA build on Linux:
+#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+# The versions below were installed and verified together on Python 3.12 (CPU).
+torch==2.15.0
+sentence-transformers==6.3.0
+transformers==5.27.1

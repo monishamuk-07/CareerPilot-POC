@@ -1,4 +1,4 @@
-"""Celery application for background jobs (resume parsing, job ingestion, embeddings).
+"""Celery application for background jobs (resume parsing, job ingestion, embeddings, matching).
 
 Start a worker from the ``backend`` folder with:
     celery -A app.workers.celery_app worker --loglevel=info
@@ -35,14 +35,20 @@ celery_app.conf.update(
     redis_socket_connect_timeout=5,
 )
 
-# Scheduled job ingestion (needs `celery beat`). JOB_INGEST_INTERVAL_MINUTES=0 turns it off.
+# Periodic tasks (need `celery beat`). An interval of 0 turns a schedule off.
+_schedule: dict[str, dict[str, object]] = {}
 if _settings.job_ingest_interval_minutes > 0:
-    celery_app.conf.beat_schedule = {
-        "ingest-jobs": {
-            "task": "careerpilot.jobs.ingest",
-            "schedule": float(_settings.job_ingest_interval_minutes * 60),
-            "kwargs": {"trigger": "scheduled"},
-            # A run that has not started within one interval is skipped, not piled up.
-            "options": {"expires": float(_settings.job_ingest_interval_minutes * 60)},
-        }
+    _schedule["ingest-jobs"] = {
+        "task": "careerpilot.jobs.ingest",
+        "schedule": float(_settings.job_ingest_interval_minutes * 60),
+        "kwargs": {"trigger": "scheduled"},
+        # A run that has not started within one interval is skipped, not piled up.
+        "options": {"expires": float(_settings.job_ingest_interval_minutes * 60)},
     }
+if _settings.match_auto_refresh_interval_minutes > 0:
+    _schedule["refresh-stale-matches"] = {
+        "task": "careerpilot.matches.refresh_stale",
+        "schedule": float(_settings.match_auto_refresh_interval_minutes * 60),
+        "options": {"expires": float(_settings.match_auto_refresh_interval_minutes * 60)},
+    }
+celery_app.conf.beat_schedule = _schedule

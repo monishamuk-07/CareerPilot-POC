@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, BadgeCheck, Briefcase, CalendarDays, FileUp, IdCard, Mail, UserRound } from "lucide-react";
+import { ArrowRight, BadgeCheck, Briefcase, CalendarDays, FileUp, IdCard, Mail, Sparkles, UserRound } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -9,7 +9,6 @@ import { buttonClasses } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 
 const UPCOMING_FEATURES = [
-  "Explainable job matching",
   "ATS-readiness analysis",
   "Resume tailoring and application emails",
   "Application tracker",
@@ -89,6 +88,10 @@ export function DashboardOverview() {
             <Link href="/jobs" className={buttonClasses("secondary", "h-10 justify-start")}>
               <Briefcase className="size-4" aria-hidden />
               Browse jobs
+            </Link>
+            <Link href="/matches" className={buttonClasses("secondary", "h-10 justify-start")}>
+              <Sparkles className="size-4" aria-hidden />
+              See your job matches
             </Link>
           </div>
         </Card>
