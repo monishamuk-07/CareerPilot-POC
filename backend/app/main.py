@@ -14,6 +14,9 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 
+# 30,000 characters can take up to ~120 KB as UTF-8 JSON (escaped, multi-byte text).
+MANUAL_JOB_MAX_BODY_BYTES = 192 * 1024
+
 
 def create_app() -> FastAPI:
     """Build the FastAPI application with middleware and routers attached."""
@@ -38,6 +41,13 @@ def create_app() -> FastAPI:
         UploadSizeLimitMiddleware,
         path="/api/v1/resumes/upload",
         max_file_bytes=settings.resume_max_upload_bytes,
+    )
+    # Manual job descriptions are JSON (at most 30,000 characters of text); cap the body early.
+    application.add_middleware(
+        UploadSizeLimitMiddleware,
+        path="/api/v1/jobs/manual",
+        max_file_bytes=MANUAL_JOB_MAX_BODY_BYTES,
+        too_large_message="The job description is too long.",
     )
     register_exception_handlers(application)
     application.include_router(api_router)

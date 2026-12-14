@@ -21,3 +21,12 @@ def test_resume_task_is_registered_with_time_limits() -> None:
     task = celery_app.tasks["careerpilot.resumes.process"]
     assert task.acks_late is True
     assert task.soft_time_limit is not None and task.time_limit > task.soft_time_limit
+
+
+def test_job_ingestion_task_is_registered_and_scheduled() -> None:
+    task = celery_app.tasks["careerpilot.jobs.ingest"]
+    assert task.acks_late and task.max_retries >= 0
+    assert task.soft_time_limit and task.time_limit and task.time_limit > task.soft_time_limit
+    schedule = celery_app.conf.beat_schedule["ingest-jobs"]
+    assert schedule["task"] == "careerpilot.jobs.ingest"
+    assert schedule["kwargs"] == {"trigger": "scheduled"}

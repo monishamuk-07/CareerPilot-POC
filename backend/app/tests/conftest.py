@@ -22,6 +22,13 @@ os.environ["APP_ENV"] = "test"
 os.environ["RESUME_STORAGE_DIR"] = tempfile.mkdtemp(prefix="careerpilot-test-storage-")
 os.environ["RESUME_PROCESSING_MODE"] = "inline"
 os.environ["LLM_PROVIDER"] = "disabled"
+# Job discovery: no provider is configured from a developer's .env; tests inject fake providers.
+# Ingestion triggered through the API runs inline; no network call is ever made.
+for _name in ("GREENHOUSE_BOARDS", "LEVER_SITES", "ADZUNA_APP_ID", "ADZUNA_APP_KEY", "ADZUNA_KEYWORDS",
+              "JOOBLE_API_KEY", "JOOBLE_KEYWORDS"):
+    os.environ[_name] = ""
+os.environ["JOB_INGESTION_MODE"] = "inline"
+os.environ["JOB_PROVIDER_MIN_INTERVAL_SECONDS"] = "0"
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-long-enough-1234"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
 os.environ["COOKIE_SECURE"] = "false"  # TestClient talks plain HTTP
@@ -45,8 +52,11 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.database import get_db  # noqa: E402
+from app.core.rate_limit import rate_limiter  # noqa: E402
+from app.job_sources.base import JobProvider  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
+from app.services.job_runtime import JobRuntime, get_job_runtime  # noqa: E402
 from app.services.resume_runtime import ResumeRuntime, get_resume_runtime  # noqa: E402
 from app.storage import LocalFileStorage  # noqa: E402
 from app.tests.fakes import FakeLLMProvider  # noqa: E402
@@ -137,9 +147,29 @@ def resume_runtime(
     )
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits() -> Iterator[None]:
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
+
+
+@pytest.fixture
+def job_providers() -> dict[str, JobProvider]:
+    """Providers the API and ingestion use in a test. Empty unless a test adds fakes."""
+    return {}
+
+
+@pytest.fixture
+def job_runtime(session_factory: sessionmaker[Session], job_providers: dict[str, JobProvider]) -> JobRuntime:
+    return JobRuntime(
+        settings=get_settings(), session_factory=session_factory, providers_factory=lambda: job_providers
+    )
+
+
 @pytest.fixture
 def make_client(
-    session_factory: sessionmaker[Session], resume_runtime: ResumeRuntime
+    session_factory: sessionmaker[Session], resume_runtime: ResumeRuntime, job_runtime: JobRuntime
 ) -> Iterator[Callable[[], TestClient]]:
     """Build independent HTTP clients (separate cookie jars = separate browsers)."""
 
@@ -152,6 +182,7 @@ def make_client(
 
     app.dependency_overrides[get_db] = _get_test_db
     app.dependency_overrides[get_resume_runtime] = lambda: resume_runtime
+    app.dependency_overrides[get_job_runtime] = lambda: job_runtime
     clients: list[TestClient] = []
 
     def _factory() -> TestClient:
@@ -165,6 +196,7 @@ def make_client(
         test_client.__exit__(None, None, None)
     app.dependency_overrides.pop(get_db, None)
     app.dependency_overrides.pop(get_resume_runtime, None)
+    app.dependency_overrides.pop(get_job_runtime, None)
 
 
 @pytest.fixture

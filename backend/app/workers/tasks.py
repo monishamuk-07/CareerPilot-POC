@@ -2,6 +2,7 @@
 
 import logging
 import uuid
+from typing import Any
 
 from app.core.config import get_settings
 from app.workers.celery_app import celery_app
@@ -39,3 +40,50 @@ def process_resume_task(resume_id: str) -> str:
         logger.error("Resume task received an invalid id")
         return "invalid"
     return ResumeProcessor(get_resume_runtime()).process(parsed)
+
+
+_settings = get_settings()
+
+
+@celery_app.task(
+    name="careerpilot.jobs.ingest",
+    bind=True,
+    acks_late=True,
+    ignore_result=True,
+    max_retries=_settings.job_ingest_task_max_retries,
+    soft_time_limit=_settings.job_ingest_time_limit_seconds,
+    time_limit=_settings.job_ingest_time_limit_seconds + 60,
+)
+def ingest_jobs_task(
+    self: Any,
+    sources: list[str] | None = None,
+    trigger: str = "scheduled",
+    requested_by: str | None = None,
+) -> dict[str, str]:
+    """Fetch jobs from the configured providers.
+
+    Providers that failed only for temporary reasons (timeouts, 5xx, rate limits)
+    are retried later with exponential back-off; the others are not.
+    """
+    from app.models.job_ingestion_run import RunTrigger
+    from app.services.job_ingestion import run_job_ingestion
+
+    try:
+        run_trigger = RunTrigger(trigger)
+    except ValueError:
+        run_trigger = RunTrigger.SCHEDULED
+    try:
+        user_id = uuid.UUID(requested_by) if requested_by else None
+    except ValueError:
+        user_id = None
+
+    outcomes = run_job_ingestion(sources, run_trigger, user_id)
+    retry_sources = [outcome.source for outcome in outcomes if outcome.retryable]
+    if retry_sources and self.request.retries < self.max_retries:
+        countdown = 60 * 2**self.request.retries
+        logger.info("Retrying job ingestion: sources=%s countdown=%s", retry_sources, countdown)
+        raise self.retry(
+            kwargs={"sources": retry_sources, "trigger": trigger, "requested_by": requested_by},
+            countdown=countdown,
+        )
+    return {outcome.source: outcome.status for outcome in outcomes}

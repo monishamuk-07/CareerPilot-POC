@@ -83,13 +83,68 @@ class Settings(BaseSettings):
     # structured outputs), or "none" for servers that support neither.
     llm_json_mode: Literal["json_object", "json_schema", "none"] = "json_object"
 
-    @field_validator("llm_base_url", "llm_api_key", "llm_model", mode="before")
+    # ---- Job discovery (Phase 4) -------------------------------------------------
+    # Public ATS feeds (no credentials). Comma-separated board tokens / site names.
+    # "token=Display Name" sets the company name shown for that feed.
+    greenhouse_boards: str = ""
+    lever_sites: str = ""
+    lever_region: Literal["global", "eu"] = "global"
+    # Adzuna search API (credentials from https://developer.adzuna.com).
+    adzuna_app_id: str | None = None
+    adzuna_app_key: SecretStr | None = None
+    adzuna_country: str = Field(default="gb", pattern=r"^[a-z]{2}$")
+    adzuna_keywords: str = ""
+    adzuna_location: str = ""
+    adzuna_max_days_old: int = Field(default=14, ge=1, le=365)
+    adzuna_max_pages: int = Field(default=2, ge=1, le=20)
+    adzuna_results_per_page: int = Field(default=50, ge=1, le=50)
+    # Jooble REST API (key from https://jooble.org/api/about). One key per country domain.
+    jooble_api_key: SecretStr | None = None
+    jooble_host: str = Field(default="jooble.org", pattern=r"^([a-z]{2}\.)?jooble\.org$")
+    jooble_country: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
+    jooble_keywords: str = ""
+    jooble_location: str = ""
+    jooble_max_pages: int = Field(default=1, ge=1, le=10)
+    jooble_results_per_page: int = Field(default=20, ge=1, le=100)
+
+    # Ingestion behaviour
+    # "celery" queues ingestion for the worker; "inline" runs it in the API process.
+    job_ingestion_mode: Literal["celery", "inline"] = "celery"
+    # Scheduled ingestion through Celery beat; 0 disables the schedule.
+    job_ingest_interval_minutes: int = Field(default=360, ge=0, le=60 * 24 * 7)
+    job_ingest_time_limit_seconds: int = Field(default=900, ge=60, le=6 * 3600)
+    job_ingest_task_max_retries: int = Field(default=2, ge=0, le=5)
+    job_provider_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    job_provider_max_attempts: int = Field(default=3, ge=1, le=6)
+    # Minimum pause between two requests to the same provider (simple rate limit).
+    job_provider_min_interval_seconds: float = Field(default=1.0, ge=0, le=60)
+    job_provider_max_response_bytes: int = Field(default=15 * 1024 * 1024, ge=64 * 1024, le=100 * 1024 * 1024)
+    job_ingest_max_jobs_per_feed: int = Field(default=500, ge=1, le=10_000)
+    # Search-API listings (Adzuna, Jooble) not returned again for this long are marked inactive.
+    job_stale_after_days: int = Field(default=14, ge=1, le=365)
+    job_manual_max_per_user: int = Field(default=200, ge=1, le=10_000)
+
+    @field_validator(
+        "llm_base_url",
+        "llm_api_key",
+        "llm_model",
+        "adzuna_app_id",
+        "adzuna_app_key",
+        "jooble_api_key",
+        "jooble_country",
+        mode="before",
+    )
     @classmethod
     def _blank_to_none(cls, value: object) -> object:
         """Treat ``LLM_API_KEY=`` (an empty .env entry) as unset."""
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("adzuna_country", "jooble_host", mode="before")
+    @classmethod
+    def _lowercase(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _check_llm_settings(self) -> "Settings":
