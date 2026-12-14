@@ -1,0 +1,29 @@
+# Root-level ignores for the CareerPilot monorepo.
+# frontend/ has its own .gitignore for Next.js build output.
+
+# Secrets and local environment (only .env.example is committed)
+.env
+.env.*
+!.env.example
+
+# Python backend
+backend/.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data created by the app (uploaded resumes, generated exports)
+backend/storage/
+*.pdf.local
+
+# Editors and OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db

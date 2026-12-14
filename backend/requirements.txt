@@ -1,0 +1,13 @@
+# Runtime dependencies for the CareerPilot API and Celery worker.
+# Install with: pip install -r requirements.txt
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+pydantic-settings==2.6.1
+email-validator==2.2.0
+sqlalchemy==2.0.36
+alembic==1.14.0
+psycopg[binary]==3.2.3
+pgvector==0.3.6
+celery==5.4.0
+redis==5.2.1
