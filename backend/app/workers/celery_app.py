@@ -31,6 +31,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     # Fail fast when Redis is unreachable so an upload request is not held open.
     broker_connection_timeout=5,
+    # Keep retrying the broker while the worker starts (e.g. Redis still booting in Compose).
+    # Set explicitly: Celery 6 stops inheriting this from broker_connection_retry and warns until then.
+    broker_connection_retry_on_startup=True,
     broker_transport_options={"socket_connect_timeout": 5, "socket_timeout": 10},
     redis_socket_connect_timeout=5,
 )
