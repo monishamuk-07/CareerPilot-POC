@@ -750,10 +750,10 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 
 ## Known limitations (Phase 5)
 
-- PostgreSQL with pgvector, Docker Compose, a real Redis/Celery worker and the browser were not
-  exercised in this phase. The test suite ran on SQLite with a deterministic fake embedding
-  provider; the pgvector search test runs only when `TEST_DATABASE_URL` is set. The real model
-  was checked separately with a local SQLite database.
+- Verified on PostgreSQL 16.2 with pgvector 0.6.2 (native Windows build): the full suite with
+  `TEST_DATABASE_URL` set, Alembic upgrade from empty to `0005` and back, and the real model with
+  pgvector search. Docker Compose, Redis and a browser UI test have not been run yet. Celery was
+  checked with a real worker process, but over a SQLite-backed broker instead of Redis.
 - Vector search is exact (linear in the number of jobs). Add an HNSW index for large job sets.
 - The model is English-only, sees at most 256 word pieces per chunk and 8–10 chunks per
   document, and the semantic calibration (floor 0.25, ceiling 0.90) was set from a small probe.
