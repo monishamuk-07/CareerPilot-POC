@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, BadgeCheck, CalendarDays, Mail, UserRound } from "lucide-react";
+import { ArrowRight, BadgeCheck, CalendarDays, FileUp, IdCard, Mail, UserRound } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -9,7 +9,6 @@ import { buttonClasses } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 
 const UPCOMING_FEATURES = [
-  "Resume upload and profile extraction",
   "Job discovery from permitted sources",
   "Explainable job matching",
   "ATS-readiness analysis",
@@ -45,7 +44,7 @@ export function DashboardOverview() {
         <p className="text-sm font-medium text-blue-100">Dashboard</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">Welcome, {firstName}</h1>
         <p className="mt-2 max-w-xl text-sm text-blue-50/90">
-          Your account is set up. Career tools will appear here as they become available.
+          Upload your resume to build a structured career profile you can review and edit.
         </p>
       </section>
 
@@ -75,6 +74,23 @@ export function DashboardOverview() {
         </Card>
 
         <Card className="lg:col-span-2">
+          <CardHeader
+            title="Resume intelligence"
+            description="Turn your resume into a profile you control."
+          />
+          <div className="flex flex-col gap-2">
+            <Link href="/resumes" className={buttonClasses("primary", "h-10 justify-start")}>
+              <FileUp className="size-4" aria-hidden />
+              Upload a resume
+            </Link>
+            <Link href="/candidate-profile" className={buttonClasses("secondary", "h-10 justify-start")}>
+              <IdCard className="size-4" aria-hidden />
+              View career profile
+            </Link>
+          </div>
+        </Card>
+
+        <Card className="lg:col-span-5">
           <CardHeader
             title="Coming next"
             description="These features are planned and not available yet."

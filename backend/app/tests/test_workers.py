@@ -15,3 +15,9 @@ def test_ping_task_returns_pong() -> None:
 def test_celery_uses_json_serialization() -> None:
     assert celery_app.conf.task_serializer == "json"
     assert celery_app.conf.accept_content == ["json"]
+
+
+def test_resume_task_is_registered_with_time_limits() -> None:
+    task = celery_app.tasks["careerpilot.resumes.process"]
+    assert task.acks_late is True
+    assert task.soft_time_limit is not None and task.time_limit > task.soft_time_limit

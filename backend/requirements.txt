@@ -10,7 +10,18 @@ alembic==1.14.0
 psycopg[binary]==3.2.3
 pgvector==0.3.6
 celery==5.4.0
+# kombu is pinned explicitly: unpinned, pip picks kombu 5.7+, whose Redis transport
+# refuses redis-py < 6.1 and breaks task publishing with the redis pin below.
+kombu==5.4.2
 redis==5.2.1
 # Authentication
 PyJWT==2.10.1
 argon2-cffi==23.1.0
+# File uploads (multipart/form-data parsing for FastAPI)
+python-multipart==0.0.34
+# Resume text extraction. PyMuPDF 1.x is pinned on purpose: 2.x pulls in
+# onnxruntime and layout models that plain text extraction does not need.
+pymupdf==1.28.2
+python-docx==1.2.0
+# LLM provider HTTP client (OpenAI-compatible APIs and Ollama)
+httpx==0.28.1

@@ -1,6 +1,6 @@
 "use client";
 
-import { LayoutDashboard, LogOut, UserRound } from "lucide-react";
+import { FileText, IdCard, LayoutDashboard, LogOut, UserRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -12,7 +12,9 @@ import { cn } from "@/lib/cn";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/profile", label: "Profile", icon: UserRound },
+  { href: "/resumes", label: "Resumes", icon: FileText },
+  { href: "/candidate-profile", label: "Career profile", icon: IdCard },
+  { href: "/profile", label: "Account", icon: UserRound },
 ] as const;
 
 export function AppHeader() {

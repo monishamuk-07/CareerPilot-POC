@@ -14,9 +14,14 @@ Database strategy
 """
 
 import os
+import tempfile
 
 # Deterministic test configuration (must run before `app` is imported).
 os.environ["APP_ENV"] = "test"
+# Resume files go to a throw-away directory; processing runs inline; no real LLM is ever called.
+os.environ["RESUME_STORAGE_DIR"] = tempfile.mkdtemp(prefix="careerpilot-test-storage-")
+os.environ["RESUME_PROCESSING_MODE"] = "inline"
+os.environ["LLM_PROVIDER"] = "disabled"
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-long-enough-1234"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
 os.environ["COOKIE_SECURE"] = "false"  # TestClient talks plain HTTP
@@ -38,9 +43,13 @@ from sqlalchemy import Engine, create_engine, event  # noqa: E402
 from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
+from app.core.config import get_settings  # noqa: E402
 from app.core.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
+from app.services.resume_runtime import ResumeRuntime, get_resume_runtime  # noqa: E402
+from app.storage import LocalFileStorage  # noqa: E402
+from app.tests.fakes import FakeLLMProvider  # noqa: E402
 
 TEST_DATABASE_URL: str | None = os.environ.get("TEST_DATABASE_URL")
 USING_POSTGRES = bool(TEST_DATABASE_URL)
@@ -104,7 +113,34 @@ def db(session_factory: sessionmaker[Session]) -> Iterator[Session]:
 
 
 @pytest.fixture
-def make_client(session_factory: sessionmaker[Session]) -> Iterator[Callable[[], TestClient]]:
+def fake_llm() -> FakeLLMProvider:
+    """Scripted LLM provider: tests queue the answers it should give."""
+    return FakeLLMProvider()
+
+
+@pytest.fixture
+def resume_storage(tmp_path: Path) -> LocalFileStorage:
+    return LocalFileStorage(tmp_path / "resumes")
+
+
+@pytest.fixture
+def resume_runtime(
+    session_factory: sessionmaker[Session], resume_storage: LocalFileStorage, fake_llm: FakeLLMProvider
+) -> ResumeRuntime:
+    """Runtime with per-test storage, the test database, the fake LLM, and no backoff sleeps."""
+    return ResumeRuntime(
+        settings=get_settings(),
+        storage=resume_storage,
+        session_factory=session_factory,
+        llm_provider_factory=lambda: fake_llm,
+        sleep=lambda _seconds: None,
+    )
+
+
+@pytest.fixture
+def make_client(
+    session_factory: sessionmaker[Session], resume_runtime: ResumeRuntime
+) -> Iterator[Callable[[], TestClient]]:
     """Build independent HTTP clients (separate cookie jars = separate browsers)."""
 
     def _get_test_db() -> Iterator[Session]:
@@ -115,6 +151,7 @@ def make_client(session_factory: sessionmaker[Session]) -> Iterator[Callable[[],
             session.close()
 
     app.dependency_overrides[get_db] = _get_test_db
+    app.dependency_overrides[get_resume_runtime] = lambda: resume_runtime
     clients: list[TestClient] = []
 
     def _factory() -> TestClient:
@@ -127,6 +164,7 @@ def make_client(session_factory: sessionmaker[Session]) -> Iterator[Callable[[],
     for test_client in clients:
         test_client.__exit__(None, None, None)
     app.dependency_overrides.pop(get_db, None)
+    app.dependency_overrides.pop(get_resume_runtime, None)
 
 
 @pytest.fixture

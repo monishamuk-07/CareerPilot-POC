@@ -16,6 +16,7 @@ from app.core.security import InvalidTokenError, csrf_token_matches
 from app.models.auth_session import AuthSession
 from app.models.user import User
 from app.services.auth_service import AuthService
+from app.services.resume_runtime import ResumeRuntime, get_resume_runtime
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -60,3 +61,6 @@ def require_csrf(request: Request, auth_session: CurrentAuthSession) -> None:
 def no_store(response: Response) -> None:
     """Stop browsers and proxies from caching responses that contain personal data."""
     response.headers["Cache-Control"] = "no-store"
+
+
+ResumeRuntimeDep = Annotated[ResumeRuntime, Depends(get_resume_runtime)]
