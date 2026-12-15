@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { analysisTitle, isActive, joinReasons, resumeEligibility } from "@/lib/ats-format";
+import { EXPERIENCE_FIT_TEXT, analysisTitle, isActive, joinReasons, resumeEligibility } from "@/lib/ats-format";
 import { listAnalyses } from "@/lib/ats-api";
 
 describe("resumeEligibility", () => {
@@ -41,5 +41,13 @@ describe("listAnalyses", () => {
     await listAnalyses({ page: 2, resumeId: "r 1", status: ["failed", "queued"] });
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/ats/analyses?page_size=10&page=2&resume_id=r+1&status=failed&status=queued");
     vi.unstubAllGlobals();
+  });
+});
+
+describe("EXPERIENCE_FIT_TEXT", () => {
+  it("has text for every experience result the ATS API can return", () => {
+    for (const fit of ["meets", "above_range", "below", "ambiguous", "job_unspecified", "candidate_unknown", "unrelated", "no_experience"] as const) {
+      expect(EXPERIENCE_FIT_TEXT[fit]).toBeTruthy();
+    }
   });
 });

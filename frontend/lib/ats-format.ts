@@ -1,5 +1,7 @@
+import { EXPERIENCE_FIT_TEXT as MATCH_FIT_TEXT } from "@/lib/match-format";
 import type {
   AtsComponentName,
+  AtsExperienceFit,
   AtsLabel,
   AtsStaleReason,
   AtsStatus,
@@ -102,6 +104,13 @@ export const CATEGORY_TEXT: Record<RecommendationCategory, string> = {
   keywords: "Keywords",
   section_organization: "Sections",
   formatting: "Formatting",
+};
+
+export const EXPERIENCE_FIT_TEXT: Record<AtsExperienceFit, string> = {
+  ...MATCH_FIT_TEXT,
+  candidate_unknown: "No work experience in your resume",
+  no_experience: "No work experience in your resume",
+  unrelated: "None of your roles relates to this job",
 };
 
 export const EDUCATION_TEXT: Record<EducationResult["status"], string> = {

@@ -17,6 +17,10 @@ Rules that keep the estimate honest:
   multi-word term in one resume line, not as the phrase) earns half.
 * A skill that appears only in a skills list earns less skill-alignment credit
   than one shown in experience, projects or certifications.
+* Skills offered as alternatives ("Snowflake or BigQuery") are one
+  requirement, met by whichever of them the resume shows best.
+* Years of experience count only when at least one role relates to the job
+  (shared skills or title words); otherwise they are treated as not assessable.
 * Missing resume content scores 0. A component the job description gives no
   basis for is "unknown" and counts as the lower of the configured neutral value
   (50) and the required-keyword coverage, so gaps in the job description can
@@ -43,7 +47,7 @@ from app.job_discovery.skills import find_skills, surface_forms
 from app.matching.experience import candidate_experience, experience_fit
 from app.matching.scoring import JobRequirements, label_for, relevant_roles
 
-ATS_SCORING_VERSION = "1"
+ATS_SCORING_VERSION = "2"  # 2: either/or skill groups; unrelated experience is not counted
 COMPONENTS: tuple[str, ...] = ("keywords", "skills", "experience", "relevance", "structure")
 REQUIRED_SHARE = 0.8
 MATCH_CREDIT = {"exact": 1.0, "synonym": 1.0, "contextual": 0.5, "missing": 0.0}
@@ -217,7 +221,33 @@ def assess_keywords(jd: JDRequirements, jd_text: str, facts: ResumeFacts) -> tup
         add(_assess_skill(skill, "preferred", jd_text, facts))
     for term in sorted(jd.domain_terms, key=lambda item: item.importance != "required"):
         add(_assess_term(term.term, term.importance, facts))
-    return results, basis
+    return _merge_alternatives(results, jd.alternatives), basis
+
+
+_EVIDENCE_RANK = {"demonstrated": 3, "listed": 2, "summary_only": 1, "missing": 0}
+
+
+def _merge_alternatives(results: list[KeywordResult], groups: list[list[str]]) -> list[KeywordResult]:
+    """One result per either/or group: its best-evidenced member, or "A or B" when none is present."""
+    by_key = {key(item.keyword): item for item in results}
+    replace: dict[str, KeywordResult | None] = {}  # keyword key -> replacement (None = drop)
+    for group in groups:
+        members = [by_key[key(name)] for name in group if key(name) in by_key]
+        if len(members) < 2:
+            continue
+        best = max(members, key=lambda item: (item.credit, _EVIDENCE_RANK[_skill_evidence(item.sections)]))
+        if best.match_type == "missing":
+            best = KeywordResult(" or ".join(item.keyword for item in members), best.kind, best.importance,
+                                 "missing", 0.0, [])
+        for index, item in enumerate(members):
+            replace[key(item.keyword)] = best if index == 0 else None
+    merged: list[KeywordResult] = []
+    for item in results:
+        if key(item.keyword) not in replace:
+            merged.append(item)
+        elif (replacement := replace[key(item.keyword)]) is not None:
+            merged.append(replacement)
+    return merged
 
 
 def keyword_component(results: list[KeywordResult], basis: str, weight: float) -> ComponentResult:
@@ -331,6 +361,16 @@ def experience_component(
     parts: list[tuple[float, float | None]] = []  # (share, score or None when not assessable)
     years_share = YEARS_SHARE if any(item.importance == "required" for item in jd.education) else 1.0
     entries = list(facts.data.work_experience) if facts.data is not None else []
+    if entries:
+        details["relevant_roles"] = relevant_roles(
+            entries,
+            JobRequirements(
+                title=jd.job_title or "", required_skills=jd.required_skills, preferred_skills=jd.preferred_skills,
+                mentioned_skills=jd.technical_keywords, experience_min=None, experience_max=None,
+            ),
+        )
+    # Roles can only be related to a job that names skills or has a title.
+    relatable = bool(jd.technical_keywords or (jd.job_title and content_tokens(jd.job_title)))
 
     if jd.experience is not None:
         low, high = jd.experience.min_years, jd.experience.max_years
@@ -354,8 +394,16 @@ def experience_component(
                 "required_min": low, "required_max": high, "candidate_min_years": candidate.min_years,
                 "candidate_max_years": candidate.max_years, "undated_entries": candidate.undated_entries,
             }
-            parts.append((years_share, fit.score))
-            if fit.score is None:
+            unrelated = fit.score is not None and relatable and not details["relevant_roles"]
+            if unrelated:
+                details["years"] |= {"status": "unknown", "fit": "unrelated", "score": None,
+                                     "note": "None of your roles shares skills or title words with this job."}
+            parts.append((years_share, None if unrelated else fit.score))
+            if unrelated:
+                lines.append(f"The job asks for {wanted}; you have {candidate.min_years:g} years of dated experience, "
+                             "but none of your roles shares skills or title words with this job, so those years "
+                             "are not counted toward it.")
+            elif fit.score is None:
                 lines.append(f"The job asks for {wanted}; your work dates are not precise enough to tell whether "
                              "you meet it.")
             else:
@@ -393,14 +441,7 @@ def experience_component(
                                 "allows_equivalent_experience": equivalent}
         parts.append((1 - YEARS_SHARE if jd.experience is not None else 1.0, score))
 
-    if facts.data is not None and entries:
-        details["relevant_roles"] = relevant_roles(
-            entries,
-            JobRequirements(
-                title=jd.job_title or "", required_skills=jd.required_skills, preferred_skills=jd.preferred_skills,
-                mentioned_skills=jd.technical_keywords, experience_min=None, experience_max=None,
-            ),
-        )
+    if details["relevant_roles"]:
         titles = [role["job_title"] for role in details["relevant_roles"] if role["job_title"]]
         if titles:
             lines.append("Roles related to this job: " + ", ".join(titles) + ".")

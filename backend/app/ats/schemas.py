@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-JD_SCHEMA_VERSION = "1.0"
+JD_SCHEMA_VERSION = "1.1"
 
 Importance = Literal["required", "preferred"]
 Origin = Literal["rule", "ai"]
@@ -112,6 +112,8 @@ class JDRequirements(_Model):
     experience: ExperienceRequirement | None = None
     education: list[EducationRequirement] = Field(default_factory=list)
     responsibilities: list[str] = Field(default_factory=list)
+    # Skills the job accepts as alternatives ("Snowflake or BigQuery"): each group is one requirement.
+    alternatives: list[list[str]] = Field(default_factory=list)
     description_is_snippet: bool = False
     ai_enriched: bool = False
     # Requirements added by the optional AI step (each one quoted from the job description).

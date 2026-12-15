@@ -18,6 +18,7 @@ import {
   EDUCATION_TEXT,
   ERROR_HINTS,
   EVIDENCE_TEXT,
+  EXPERIENCE_FIT_TEXT,
   MATCH_TYPE_TEXT,
   analysisTitle,
   formatScore,
@@ -26,7 +27,7 @@ import {
 } from "@/lib/ats-format";
 import { cn } from "@/lib/cn";
 import { formatDateRange, formatDateTime } from "@/lib/format";
-import { EXPERIENCE_FIT_TEXT, years } from "@/lib/match-format";
+import { years } from "@/lib/match-format";
 import type { AnalysisDetail, CheckStatus, KeywordResult, Recommendation, SkillRow } from "@/types/ats";
 
 export const POLL_INTERVAL_MS = 2500;

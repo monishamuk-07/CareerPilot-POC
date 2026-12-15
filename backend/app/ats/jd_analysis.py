@@ -21,7 +21,7 @@ from app.ats.text import key, normalize_space, truncate, unique
 from app.job_discovery.attributes import PREFERRED_MARKER, extract_experience
 from app.job_discovery.html_text import TextBlock, html_to_blocks, split_sections, text_to_blocks
 from app.job_discovery.normalization import MAX_RESPONSIBILITIES, section_kind
-from app.job_discovery.skills import find_skills, is_programming_language
+from app.job_discovery.skills import find_skills, is_programming_language, skill_mentions
 from app.models.job import Job
 
 MAX_DOMAIN_TERMS = 25
@@ -59,6 +59,9 @@ EDUCATION_PATTERNS: tuple[tuple[str, int, re.Pattern[str]], ...] = (
     ("diploma", 1, re.compile(r"\b(diploma|high school|ged)\b", re.I)),
     ("degree", 3, re.compile(r"\b(degree|graduate of|university graduate)\b", re.I)),
 )
+# Text allowed between two skills of one "either/or" list: "A or B", "A, B or C", "A, B, or C".
+_ALTERNATIVE_GAP = re.compile(r"\s*(,|,?\s*or)\s*", re.I)
+_OR = re.compile(r"\bor\b", re.I)
 _EQUIVALENT = re.compile(r"\bor equivalent\b|\bequivalent (practical |professional |work )?experience\b", re.I)
 
 
@@ -196,6 +199,53 @@ def _education(lines: ClassifiedLines) -> list[EducationRequirement]:
     return result[:MAX_EDUCATION_LINES]
 
 
+def _alternatives(lines: list[str], required: list[str], preferred: list[str]) -> list[list[str]]:
+    """Groups of skills a requirement line offers as alternatives ("Experience with Snowflake or BigQuery").
+
+    Conservative: skills must be joined only by commas and "or" (with at least one "or"), all members must
+    have the same importance, and a skill that the job also asks for on its own elsewhere is not excused.
+    "/" is not treated as "or" ("HTML/CSS" usually means both).
+    """
+    groups: list[list[str]] = []
+    alone: set[str] = set()
+    for line in lines:
+        chain: list[str] = []
+        has_or = False
+        previous_end: int | None = None
+
+        def close() -> None:
+            if len(chain) >= 2 and has_or:
+                groups.append(list(dict.fromkeys(chain)))
+            else:
+                alone.update(chain)
+
+        for start, end, name in skill_mentions(line):
+            gap = line[previous_end:start] if previous_end is not None else None
+            if gap is not None and _ALTERNATIVE_GAP.fullmatch(gap):
+                chain.append(name)
+                has_or = has_or or bool(_OR.search(gap))
+            else:
+                close()
+                chain, has_or = [name], False
+            previous_end = end
+        close()
+    importance = {name: "required" for name in required} | {name: "preferred" for name in preferred}
+    result: list[list[str]] = []
+    for group in groups:
+        if len(group) < 2 or any(name in alone or name not in importance for name in group):
+            continue
+        if len({importance[name] for name in group}) == 1 and group not in result:
+            result.append(group)
+    # A skill belongs to at most one group; later overlapping groups are dropped.
+    seen: set[str] = set()
+    disjoint = []
+    for group in result:
+        if not seen & set(group):
+            disjoint.append(group)
+            seen.update(group)
+    return disjoint
+
+
 def analyze_job_description(
     text: str,
     *,
@@ -250,6 +300,11 @@ def analyze_job_description(
         experience=experience,
         education=_education(lines),
         responsibilities=[truncate(item, 400) for item in responsibilities][:MAX_RESPONSIBILITIES],
+        alternatives=_alternatives(
+            lines.required + lines.preferred
+            + [line for line in lines.other + lines.responsibilities if PREFERRED_MARKER.search(line)],
+            required, preferred,
+        ),
         description_is_snippet=is_snippet,
     )
     requirements.warnings = requirement_warnings(requirements, structured=lines.structured)

@@ -84,7 +84,8 @@ def test_custom_job_description_analysis(ada: tuple[TestClient, User], db: Sessi
     assert [c["name"] for c in detail["components"]] == ["keywords", "skills", "experience", "relevance", "structure"]
     assert sum(c["weight"] for c in detail["components"]) == pytest.approx(1.0)
     assert all(c["explanation"] for c in detail["components"])
-    assert set(detail["missing_keywords"]) == {"HIPAA", "Apache Kafka"}
+    assert set(detail["missing_keywords"]) == {"HIPAA"}  # "Kafka or AWS": AWS is present, so the group is met
+    assert detail["requirements"]["alternatives"] == [["Apache Kafka", "AWS"]]
     assert "Python" in detail["matched_keywords"]
     assert detail["keyword_basis"] == "required"
     assert {row["skill"]: row["evidence"] for row in detail["skills"]["rows"]}["Docker"] == "listed"

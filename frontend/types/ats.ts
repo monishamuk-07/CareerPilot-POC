@@ -16,6 +16,8 @@ export type AtsAIStatus = "disabled" | "succeeded" | "partial" | "failed";
 export type Importance = "required" | "preferred" | "mentioned";
 export type KeywordMatch = "exact" | "synonym" | "contextual" | "missing";
 export type SkillEvidenceLevel = "demonstrated" | "listed" | "summary_only" | "missing";
+/** Phase 5 fit values, plus the ATS-only "unrelated" (no role relates to the job) and "no_experience". */
+export type AtsExperienceFit = ExperienceFit | "unrelated" | "no_experience";
 export type CheckStatus = "pass" | "warning" | "fail" | "not_applicable";
 export type RecommendationCategory =
   | "summary"
@@ -96,7 +98,7 @@ export interface SkillRow {
 
 export interface YearsResult {
   status: "known" | "unknown";
-  fit?: ExperienceFit | null;
+  fit?: AtsExperienceFit | null;
   score?: number | null;
   required_min?: number | null;
   required_max?: number | null;
@@ -159,6 +161,7 @@ export interface JDRequirements {
   experience: { min_years: number | null; max_years: number | null } | null;
   education: { level: string; text: string; importance: "required" | "preferred"; allows_equivalent_experience: boolean }[];
   responsibilities: string[];
+  alternatives: string[][];
   description_is_snippet: boolean;
   ai_enriched: boolean;
   ai_additions: string[];

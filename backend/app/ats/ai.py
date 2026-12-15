@@ -26,6 +26,7 @@ logged.
 """
 
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -231,9 +232,25 @@ def prompt_resume_text(facts: ResumeFacts, max_chars: int) -> str:
         text = facts.text
     text = redact_contact_details(text)
     name = facts.data.personal.full_name if facts.data is not None else None
-    if name:
-        text = text.replace(name, "[NAME]")
-    return text[:max_chars]
+    return replace_name(text, name)[:max_chars]
+
+
+def replace_name(text: str, name: str | None) -> str:
+    """Replace the candidate's name with [NAME]: the full name in any case, then each part of it.
+
+    Parts are matched as whole words as written or in capitals ("Priya", "PRIYA"), not in lower case, so a
+    name that is also a common word ("Will", "Rose") does not erase ordinary text.
+    """
+    if not name or not name.strip():
+        return text
+    full = r"\s+".join(re.escape(part) for part in name.split())
+    text = re.sub(rf"(?<!\w){full}(?!\w)", "[NAME]", text, flags=re.I)
+    for part in sorted({part.strip(".,") for part in name.split()}, key=len, reverse=True):
+        if len(part) < 2:
+            continue
+        forms = "|".join(re.escape(form) for form in dict.fromkeys([part, part.upper(), part.capitalize()]))
+        text = re.sub(rf"(?<!\w)(?:{forms})(?:'s|’s)?(?!\w)", "[NAME]", text)
+    return text
 
 
 def merge_enrichment(jd: JDRequirements, answer: LLMJDEnrichment, jd_text: str) -> tuple[JDRequirements, int, int]:
@@ -322,6 +339,23 @@ def _domain(term: str, importance: str) -> DomainTerm:
     return DomainTerm(term=term, importance=importance, origin="ai")  # type: ignore[arg-type]
 
 
+# Acronyms and brand-style names (two or more capitals): "JAX", "SageMaker", "HIPAA".
+_NAMED_TERM = re.compile(r"(?<![\w.+#-])(?=\w*[A-Z]\w*[A-Z])[A-Za-z][\w+#]*(?![\w+#])")
+
+
+def _new_terms(suggestion: str, resume_text: str, jd: JDRequirements) -> list[str]:
+    """Named terms the suggestion would add that the resume does not contain (job domain terms included)."""
+    resume = resume_text.casefold()
+
+    def absent(term: str) -> bool:
+        return re.search(rf"(?<![\w]){re.escape(term.casefold())}(?![\w])", resume) is None
+
+    terms = [term.term for term in jd.domain_terms if re.search(
+        rf"(?<![\w]){re.escape(term.term)}(?![\w])", suggestion, re.I)]
+    terms += _NAMED_TERM.findall(suggestion.replace("[NAME]", ""))
+    return [term for term in dict.fromkeys(terms) if absent(term)]
+
+
 def ground_suggestions(
     answer: LLMSuggestions, facts: ResumeFacts, jd: JDRequirements, jd_text: str
 ) -> tuple[list[Recommendation], int]:
@@ -344,7 +378,8 @@ def ground_suggestions(
             rejected += 1  # contains a figure the resume does not state
             continue
         new_skills = [skill for skill in find_skills(item.suggestion) if skill not in resume_skills]
-        verify = item.requires_user_verification or bool(new_skills) or "[" in item.suggestion
+        verify = (item.requires_user_verification or bool(new_skills) or "[" in item.suggestion
+                  or bool(_new_terms(item.suggestion, facts.text, jd)))
         requirement = item.related_requirement
         if requirement is not None and key(requirement) not in requirement_keys and not job.contains(requirement):
             requirement = None

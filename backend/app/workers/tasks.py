@@ -1,6 +1,8 @@
 """Background task definitions."""
 
 import logging
+import os
+import traceback
 import uuid
 from typing import Any
 
@@ -213,7 +215,15 @@ def analyze_resume_ats_task(self: Any, analysis_id: str) -> str:
         logger.error("ATS analysis task received an invalid id")
         return "invalid"
     final_attempt = self.request.retries >= self.max_retries
-    outcome = AtsRunner(get_ats_runtime()).process(parsed, final_attempt=final_attempt)
+    try:
+        outcome = AtsRunner(get_ats_runtime()).process(parsed, final_attempt=final_attempt)
+    except Exception as exc:
+        # The runner has already recorded the failure. Not re-raised: Celery would log the exception's
+        # message, which can contain resume or job text. Log the type and location only.
+        frame = traceback.extract_tb(exc.__traceback__)[-1] if exc.__traceback__ else None
+        where = f"{os.path.basename(frame.filename)}:{frame.lineno}" if frame else "unknown"
+        logger.error("ATS analysis task failed: id=%s error=%s at=%s", analysis_id, type(exc).__name__, where)
+        return "failed"
     if outcome.status == "requeued":
         countdown = 30 * 2**self.request.retries
         logger.info("Retrying ATS analysis: id=%s code=%s countdown=%s", analysis_id, outcome.error_code, countdown)

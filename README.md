@@ -237,9 +237,9 @@ The suite has three kinds of tests:
 
 | Kind | Files | Needs |
 |---|---|---|
-| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py`, `test_ats_scoring.py`, `test_ats_jd_analysis.py`, `test_ats_structure_and_suggestions.py` | Nothing |
-| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_ats_api.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
-| PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py`, `test_matching_pipeline.py` (pgvector search) | A live PostgreSQL with pgvector |
+| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py`, `test_ats_scoring.py`, `test_ats_jd_analysis.py`, `test_ats_structure_and_suggestions.py`, `test_ats_scenarios.py` (realistic AI/ML, backend, data, frontend and unrelated examples) | Nothing |
+| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_ats_api.py`, `test_ats_ai_privacy.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
+| PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py`, `test_matching_pipeline.py` (pgvector search), `test_ats_postgres.py` (ATS constraints, JSONB, cascades, rollback, 0005 ↔ 0006) | A live PostgreSQL with pgvector |
 
 No test calls a real LLM or needs Redis. LLM answers come from a fake provider
 (`app/tests/fakes.py`); HTTP adapters are tested against a mocked transport; resumes are
@@ -717,9 +717,9 @@ estimate = 0.30 × keywords + 0.25 × skills + 0.20 × experience + 0.15 × rele
 
 | Component | How it is calculated |
 |---|---|
-| Keywords | Share of the job's **required** keywords (recognised skills and domain terms such as HIPAA) found in the resume. If the job has no required section, its preferred keywords, otherwise every skill it mentions. Exact and synonym matches (Postgres → PostgreSQL) get full credit; a keyword that only appears inside a related phrase gets half. Each keyword counts once, so repeating it does not raise the score. |
+| Keywords | Share of the job's **required** keywords (recognised skills and domain terms such as HIPAA) found in the resume. If the job has no required section, its preferred keywords, otherwise every skill it mentions. Exact and synonym matches (Postgres → PostgreSQL) get full credit; a keyword that only appears inside a related phrase gets half. Each keyword counts once, so repeating it does not raise the score. Skills offered as alternatives on one requirement line ("Snowflake or BigQuery", "AWS, GCP, or Azure") are one requirement, met by whichever the resume shows best; "and" lists and "/" are not treated as alternatives, and a skill also asked for on its own elsewhere is never excused. |
 | Skills | Strength of evidence for each technical skill: shown in experience or projects 100%, only listed in a skills section 75%, only in the summary 50%. Required skills weigh 80% and preferred 20% when the job has both. |
-| Experience | Dated experience against the job's stated years (Phase 5 rules), 75%, and the stated education level, 25%. |
+| Experience | Dated experience against the job's stated years (Phase 5 rules), 75%, and the stated education level, 25%. Years count only when at least one of your roles relates to the job (shares a skill or a title word); otherwise they are reported as not counted toward this job and treated as not assessable, so a long career in another field cannot lift the estimate. |
 | Relevance | For each stated responsibility, the share of its words and skills found in one experience or project entry: ≥ 50% covered, ≥ 25% partly covered (half credit). |
 | Structure | Weighted text checks: contact details, standard section headings, summary, skills, experience, education, dates, empty or very long sections, measurable results, extraction quality and keyword repetition. |
 
@@ -749,10 +749,14 @@ When an LLM is configured, two optional steps run, each validated with Pydantic:
    quote is in.
 2. **Suggestions** for rewriting existing content. A suggestion is dropped when it quotes text
    that is not in the resume, introduces numbers that are not in the resume, or refers to a
-   requirement not in the description. Suggestions that would add a skill or result you have
-   not shown are marked *only if true for you*.
+   requirement not in the description. Suggestions that would add a skill, a job domain term
+   or another named term (an acronym or product name such as JAX or SageMaker) that your resume
+   does not contain are marked *only if true for you*, whatever the model claims.
 
-The AI never sees your contact details (they are redacted and your name is replaced) and
+The AI never sees your contact details: they are redacted, and your name is replaced with
+`[NAME]` in any capitalisation, including each part of it on its own ("Priya", "RAMAN"). Name
+parts are not replaced in lower case, so a name that is also a word ("Will") does not erase
+text. The job description is sent to the enrichment step on its own, without the resume. The AI
 never changes the score. If the LLM fails or times out, the analysis still succeeds with
 rule-based suggestions, and the failure is recorded (`ai.status`).
 
@@ -766,7 +770,9 @@ rule-based suggestions, and the failure is recorded (`ai.status`).
   extracted from the job, keyword and skill results with the resume section names they were
   found in, the titles, companies and dates of relevant roles, short quoted bullets in
   suggestions, and only booleans for the contact-details check (never the email or phone).
-- Logs contain IDs and error codes only, never prompts, resume text or contact details.
+- Logs contain IDs and error codes only, never prompts, resume text or contact details. Unexpected
+  errors are logged by type and code location only: the Celery task does not re-raise them,
+  because Celery would log the exception message, which can contain resume or job text.
 - Deleting a resume deletes its analyses; deleting a job keeps the analyses and marks them
   outdated.
 
@@ -883,10 +889,22 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 
 ## Known limitations (Phase 6)
 
-- Only SQLite tests were run for this phase. PostgreSQL, Redis, Docker Compose and a real
-  Celery worker were not available, so the PostgreSQL migration round trip (now including
-  `0006`), a real worker run and the browser interface were not exercised. A real LLM was not
-  called; the AI steps were tested with a fake provider.
+- Validated on PostgreSQL 16.2 with pgvector 0.6.2 (native Windows build): the full suite with
+  `TEST_DATABASE_URL` set and no skipped tests, migration from an empty database to `0006`,
+  `0006` → `0005` → `0006` with Phase 5 data kept, JSONB queries, the partial unique index, the
+  composite resume/user foreign key, raw-SQL cascades and rollback of a failed save.
+- Validated with a real Celery worker and Redis 5.0.14 (Windows build) against PostgreSQL, over
+  HTTP: asynchronous analysis, duplicate requests, redelivered tasks (no effect), a transient
+  database error retried after 30 s, failure recording, retry, re-run, PDF report, job removal
+  and resume deletion. The production frontend build was checked over HTTP (route protection,
+  ATS pages, API and PDF through the Next.js proxy, 413 for oversized input).
+- Not validated: Docker Compose (Docker is not installed), the pages' rendered UI in a real
+  browser (they render after a client-side sign-in check; components are covered by Vitest), and
+  a real LLM (the AI steps were tested with a fake provider only).
+- Years of experience are total dated experience once any role relates to the job, not experience
+  in that field. Alternatives are recognised only for vocabulary skills joined by "or".
+- Name replacement does not cover lower-case handles without an @ (for example `priya.raman`)
+  or nicknames that differ from the extracted name.
 - The estimate is CareerPilot's own model of text coverage. Employers' systems are configured
   differently, and many rank or filter in ways that cannot be observed.
 - Only extracted text is analysed. Visual layout (columns, tables, text boxes, images, headers

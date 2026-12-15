@@ -275,4 +275,5 @@ def test_full_example_is_deterministic_and_explained() -> None:
     assert all(component.explanation for component in first.components.values())
     contributions = sum(component.contribution for component in first.components.values())
     assert contributions == pytest.approx(first.overall, abs=0.1)
-    assert {item.keyword for item in first.keywords if item.match_type == "missing"} == {"HIPAA", "Apache Kafka"}
+    # "Kafka or AWS" is one requirement, met by AWS.
+    assert {item.keyword for item in first.keywords if item.match_type == "missing"} == {"HIPAA"}

@@ -124,6 +124,21 @@ describe("AtsDetailView", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("does not exist or has been deleted");
   });
 
+  it("explains experience from roles unrelated to the job", async () => {
+    mocked.getAnalysis.mockResolvedValue(
+      detail({
+        experience: {
+          years: { status: "unknown", fit: "unrelated", score: null, required_min: 2, required_max: null, candidate_min_years: 6, candidate_max_years: 6, note: "None of your roles shares skills or title words with this job." },
+          education: null,
+          relevant_roles: [],
+        },
+      }),
+    );
+    render(<AtsDetailView />);
+    expect(await screen.findByText("None of your roles relates to this job")).toBeTruthy();
+    expect(screen.getByText("None of your roles shares skills or title words with this job.")).toBeTruthy();
+  });
+
   it("deletes after confirmation", async () => {
     mocked.getAnalysis.mockResolvedValue(detail());
     mocked.deleteAnalysis.mockResolvedValue(undefined);
