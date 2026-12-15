@@ -82,7 +82,7 @@ def test_phase5_data_survives_0006_downgrade_and_upgrade(
     command.upgrade(config, "head")
     assert ATS_TABLES <= set(inspect(db_engine).get_table_names())
     with db_engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0006_ats_analyzer"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0007_application_copilot"
         assert connection.execute(text("SELECT count(*) FROM ats_analyses")).scalar() == 0
         assert connection.execute(text("SELECT count(*) FROM resumes")).scalar() == 1
 

@@ -1,6 +1,6 @@
 """Migration tests.
 
-* SQLite: runs migrations 0002 to 0006 (0001 needs the PostgreSQL ``vector``
+* SQLite: runs migrations 0002 to 0007 (0001 needs the PostgreSQL ``vector``
   extension), checks the result matches the ORM models, then reverses them.
 * PostgreSQL (integration, needs TEST_DATABASE_URL): full downgrade/upgrade
   round trips through the real migration chain.
@@ -34,6 +34,7 @@ PHASE6_TABLES = {
     "ats_structure_checks",
     "ats_recommendations",
 }
+PHASE7_TABLES = {"applications", "application_status_events", "application_documents"}
 
 
 def _load_migration(filename: str) -> ModuleType:
@@ -62,10 +63,11 @@ def _drift(context: MigrationContext) -> list[object]:
     ]
 
 
-def test_migration_chain_is_linear_and_ends_at_0006() -> None:
+def test_migration_chain_is_linear_and_ends_at_0007() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0006_ats_analyzer"]
+    assert script.get_heads() == ["0007_application_copilot"]
+    assert script.get_revision("0007_application_copilot").down_revision == "0006_ats_analyzer"
     assert script.get_revision("0006_ats_analyzer").down_revision == "0005_job_matching"
     assert script.get_revision("0005_job_matching").down_revision == "0004_job_discovery"
     assert script.get_revision("0004_job_discovery").down_revision == "0003_resume_intelligence"
@@ -79,6 +81,7 @@ def test_migrations_match_models_and_are_reversible(sqlite_connection: Connectio
     phase4 = _load_migration("0004_create_job_discovery_tables.py")
     phase5 = _load_migration("0005_create_job_matching_tables.py")
     phase6 = _load_migration("0006_create_ats_analysis_tables.py")
+    phase7 = _load_migration("0007_create_application_copilot_tables.py")
     context = MigrationContext.configure(sqlite_connection, opts={"target_metadata": Base.metadata})
 
     with Operations.context(context):
@@ -87,9 +90,10 @@ def test_migrations_match_models_and_are_reversible(sqlite_connection: Connectio
         phase4.upgrade()
         phase5.upgrade()
         phase6.upgrade()
+        phase7.upgrade()
 
     inspector = inspect(sqlite_connection)
-    assert PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE5_TABLES | PHASE6_TABLES <= set(
+    assert PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE5_TABLES | PHASE6_TABLES | PHASE7_TABLES <= set(
         inspector.get_table_names()
     )
     user_indexes = {ix["name"]: ix for ix in inspector.get_indexes("users")}
@@ -143,8 +147,44 @@ def test_migrations_match_models_and_are_reversible(sqlite_connection: Connectio
     keyword_unique = {tuple(uc["column_names"]) for uc in inspector.get_unique_constraints("ats_keyword_results")}
     assert ("analysis_id", "keyword_key") in keyword_unique
 
+    application_indexes = {ix["name"]: ix for ix in inspector.get_indexes("applications")}
+    assert application_indexes["uq_applications_user_job"]["unique"] == 1
+    assert {"ix_applications_user_id_status", "ix_applications_user_id_updated_at", "ix_applications_job_id",
+            "ix_applications_resume_id", "ix_applications_ats_analysis_id"} <= set(application_indexes)
+    application_fks = {fk["referred_table"]: fk["options"].get("ondelete")
+                       for fk in inspector.get_foreign_keys("applications")}
+    assert application_fks == {"users": "CASCADE", "jobs": "SET NULL", "resumes": "SET NULL",
+                               "ats_analyses": "SET NULL"}
+    for child in ("application_status_events", "application_documents"):
+        child_fks = {fk["referred_table"]: fk["options"].get("ondelete") for fk in inspector.get_foreign_keys(child)}
+        assert child_fks == {"applications": "CASCADE", "users": "CASCADE"}
+    document_indexes = {ix["name"]: ix for ix in inspector.get_indexes("application_documents")}
+    assert document_indexes["uq_application_documents_one_active"]["unique"] == 1
+    document_unique = {tuple(uc["column_names"]) for uc in inspector.get_unique_constraints("application_documents")}
+    assert ("application_id", "kind", "version") in document_unique
+
     # No table, column, index, or nullability drift between migrations and models.
     assert _drift(context) == []
+
+    # 0007 down, up again (with existing earlier data), and down: earlier tables are untouched.
+    sqlite_connection.exec_driver_sql(
+        "INSERT INTO users (id, email, hashed_password, full_name, is_active, is_admin) "
+        "VALUES ('00000000000000000000000000000001', 'keep@example.com', 'x', 'Keep', 1, 0)"
+    )
+    with Operations.context(context):
+        phase7.downgrade()
+    remaining = set(inspect(sqlite_connection).get_table_names())
+    assert not (PHASE7_TABLES & remaining)
+    assert PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE5_TABLES | PHASE6_TABLES <= remaining
+    with Operations.context(context):
+        phase7.upgrade()
+    assert PHASE7_TABLES <= set(inspect(sqlite_connection).get_table_names())
+    assert _drift(context) == []
+    assert sqlite_connection.exec_driver_sql("SELECT count(*) FROM users").scalar() == 1
+    with Operations.context(context):
+        phase7.downgrade()
+    assert not (PHASE7_TABLES & set(inspect(sqlite_connection).get_table_names()))
+    assert sqlite_connection.exec_driver_sql("SELECT count(*) FROM users").scalar() == 1
 
     with Operations.context(context):
         phase6.downgrade()
@@ -181,6 +221,8 @@ def test_migrations_match_models_and_are_reversible(sqlite_connection: Connectio
 def test_postgres_migrations_round_trip() -> None:
     config = alembic_config()
 
+    command.downgrade(config, "0006_ats_analyzer")
+    command.upgrade(config, "head")
     command.downgrade(config, "0005_job_matching")
     command.upgrade(config, "head")
     command.downgrade(config, "0004_job_discovery")
