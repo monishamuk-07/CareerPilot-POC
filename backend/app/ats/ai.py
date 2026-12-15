@@ -26,14 +26,13 @@ and the step's status says what happened. Prompts and model answers are never
 logged.
 """
 
-import logging
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from app.ats.jd_analysis import classify_lines, text_blocks
 from app.ats.redaction import redact_identity
@@ -43,20 +42,17 @@ from app.ats.scoring import AtsResult
 from app.ats.text import content_tokens, key, truncate, unique
 from app.job_discovery.attributes import PREFERRED_MARKER
 from app.job_discovery.skills import find_skills
-from app.llm.base import ChatMessage, LLMProvider, LLMProviderError, LLMTimeoutError
+from app.llm.base import ChatMessage, LLMProvider
+from app.llm.structured import StructuredLLM, StructuredOutputError
 from app.matching.skills import canonical_skills
 from app.parsers.contact_details import redact_contact_details
-from app.services.ai_extraction import InvalidModelOutput, parse_model_json
 from app.services.resume_grounding import SourceText
-
-logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 _DELIMITER_JD = "<<<JOB_DESCRIPTION>>>"
 _DELIMITER_RESUME = "<<<RESUME_TEXT>>>"
 MAX_AI_SUGGESTIONS = 10
 MAX_JD_CHARS_FOR_SUGGESTIONS = 6_000
-_MAX_REPAIR_ECHO_CHARS = 4_000
 
 JD_SYSTEM_PROMPT = """You analyse job descriptions for an applicant-tracking-system check.
 
@@ -127,52 +123,14 @@ class AtsAI:
     def __init__(
         self, provider: LLMProvider, *, max_attempts: int = 3, sleep: Callable[[float], None] = time.sleep
     ) -> None:
-        self._provider = provider
-        self._max_attempts = max(1, max_attempts)
-        self._sleep = sleep
+        self._llm = StructuredLLM(provider, max_attempts=max_attempts, sleep=sleep, label="ATS AI")
 
     # ------------------------------------------------------------------ transport and validation
     def _ask(self, messages: list[ChatMessage], schema: type[T]) -> T:
-        code = "llm_unavailable"
-        json_schema = schema.model_json_schema()
-        for attempt in range(1, self._max_attempts + 1):
-            try:
-                raw = self._provider.complete_json(messages, json_schema)
-            except LLMTimeoutError:
-                code = "llm_timeout"
-                logger.warning("ATS AI attempt %s/%s timed out", attempt, self._max_attempts)
-                self._backoff(attempt)
-                continue
-            except LLMProviderError as exc:
-                code = "llm_unavailable"
-                logger.warning("ATS AI attempt %s/%s failed: status=%s", attempt, self._max_attempts, exc.status_code)
-                if not exc.retryable:
-                    break
-                self._backoff(attempt)
-                continue
-            try:
-                return schema.model_validate(parse_model_json(raw))
-            except (InvalidModelOutput, ValidationError) as exc:
-                code = "llm_invalid_output"
-                logger.warning("ATS AI attempt %s/%s returned invalid output", attempt, self._max_attempts)
-                issues = (
-                    "; ".join(
-                        f"{'.'.join(str(part) for part in error['loc']) or '(root)'}: {error['msg']}"
-                        for error in exc.errors(include_input=False)[:10]
-                    )
-                    if isinstance(exc, ValidationError) else str(exc)
-                )
-                messages = [
-                    *messages[:2],
-                    {"role": "assistant", "content": raw[:_MAX_REPAIR_ECHO_CHARS]},
-                    {"role": "user", "content": f"That answer was rejected ({issues}). Return only one corrected "
-                                                "JSON object that follows the schema."},
-                ]
-        raise AIStepError(code)
-
-    def _backoff(self, attempt: int) -> None:
-        if attempt < self._max_attempts:
-            self._sleep(min(2.0**attempt, 10.0))
+        try:
+            return self._llm.ask(messages, schema)
+        except StructuredOutputError as exc:
+            raise AIStepError(exc.code) from None
 
     # ------------------------------------------------------------------ 1. job description enrichment
     def enrich_requirements(self, jd_text: str, jd: JDRequirements) -> tuple[JDRequirements, AIStepResult]:
