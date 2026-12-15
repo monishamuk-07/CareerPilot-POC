@@ -181,6 +181,20 @@ class Settings(BaseSettings):
     # Queued or running analyses one user may have at a time.
     ats_max_active_per_user: int = Field(default=3, ge=1, le=20)
 
+    # ---- Application copilot (Phase 7) ---------------------------------------------
+    # "celery" generates drafts in the worker; "inline" in the API process (local dev without Redis).
+    copilot_processing_mode: Literal["celery", "inline"] = "celery"
+    # Queued or running generations one user may have at a time.
+    copilot_max_active_per_user: int = Field(default=3, ge=1, le=20)
+    # Versions kept per application and document kind; the oldest finished ones are deleted beyond it.
+    copilot_max_versions_per_kind: int = Field(default=10, ge=1, le=50)
+    # Characters of verified profile facts sent to the model (facts never include name or contact details).
+    copilot_max_fact_chars: int = Field(default=12_000, ge=2_000, le=100_000)
+    # Characters of the job description sent to the model.
+    copilot_max_jd_chars: int = Field(default=8_000, ge=1_000, le=30_000)
+    copilot_task_time_limit_seconds: int = Field(default=300, ge=30, le=3600)
+    copilot_task_max_retries: int = Field(default=2, ge=0, le=5)
+
     @field_validator(
         "llm_base_url",
         "llm_api_key",

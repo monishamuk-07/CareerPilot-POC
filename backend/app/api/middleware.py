@@ -1,4 +1,4 @@
-"""Request body limits for the resume upload and manual job endpoints.
+"""Request body limits for uploads and JSON endpoints that accept long text.
 
 FastAPI parses multipart bodies (spooling files to disk) before the endpoint
 runs, so the size limit has to be enforced earlier, at the ASGI layer:
@@ -30,17 +30,29 @@ class _BodyTooLarge(Exception):
 
 class UploadSizeLimitMiddleware:
     def __init__(
-        self, app: ASGIApp, *, path: str, max_file_bytes: int, too_large_message: str | None = None
+        self,
+        app: ASGIApp,
+        *,
+        path: str | None = None,
+        path_prefix: str | None = None,
+        methods: tuple[str, ...] = ("POST",),
+        max_file_bytes: int,
+        too_large_message: str | None = None,
     ) -> None:
+        """Limit ``methods`` requests to ``path`` exactly, or to every path under ``path_prefix``."""
+        if (path is None) == (path_prefix is None):
+            raise ValueError("Give exactly one of path and path_prefix")
         self.app = app
         self.path = path
+        self.path_prefix = path_prefix.rstrip("/") if path_prefix else None
+        self.methods = frozenset(methods)
         self.max_file_bytes = max_file_bytes
         self.custom_message = too_large_message
         self.max_body = max_file_bytes + MULTIPART_OVERHEAD_BYTES
         self.max_drain = self.max_body * DRAIN_FACTOR
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != self.path:
+        if scope["type"] != "http" or scope["method"] not in self.methods or not self._applies(scope["path"]):
             await self.app(scope, receive, send)
             return
 
@@ -89,6 +101,12 @@ class UploadSizeLimitMiddleware:
         if too_large and not response_started:
             drained = body_complete or await self._drain(receive, received)
             await self._reject(send, 413, self._too_large_message(), close=not drained)
+
+    def _applies(self, path: str) -> bool:
+        if self.path is not None:
+            return path == self.path
+        assert self.path_prefix is not None
+        return path == self.path_prefix or path.startswith(f"{self.path_prefix}/")
 
     async def _drain(self, receive: Receive, already: int) -> bool:
         """Read and discard the remaining body. False if it exceeded the drain cap."""

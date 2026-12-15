@@ -42,6 +42,7 @@ for _name, _value in (("MATCH_WEIGHT_SEMANTIC", "0.6"), ("MATCH_WEIGHT_SKILLS", 
 # ATS analyzer: analyses requested through the API run inline; default weights and limits; AI steps
 # are enabled but only ever reach the fake LLM a test installs (LLM_PROVIDER stays disabled).
 os.environ["ATS_PROCESSING_MODE"] = "inline"
+os.environ["COPILOT_PROCESSING_MODE"] = "inline"
 for _name, _value in (("ATS_WEIGHT_KEYWORDS", "0.30"), ("ATS_WEIGHT_SKILLS", "0.25"),
                       ("ATS_WEIGHT_EXPERIENCE", "0.20"), ("ATS_WEIGHT_RELEVANCE", "0.15"),
                       ("ATS_WEIGHT_STRUCTURE", "0.10"), ("ATS_UNKNOWN_COMPONENT_SCORE", "50"),
@@ -76,6 +77,7 @@ from app.job_sources.base import JobProvider  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 from app.services.ats_runtime import AtsRuntime, get_ats_runtime  # noqa: E402
+from app.services.copilot_runtime import CopilotRuntime, get_copilot_runtime  # noqa: E402
 from app.services.job_runtime import JobRuntime, get_job_runtime  # noqa: E402
 from app.services.match_runtime import MatchRuntime, get_match_runtime  # noqa: E402
 from app.services.resume_runtime import ResumeRuntime, get_resume_runtime  # noqa: E402
@@ -217,12 +219,29 @@ def ats_runtime(session_factory: sessionmaker[Session], ats_llm: LLMSwitch) -> A
 
 
 @pytest.fixture
+def copilot_llm() -> LLMSwitch:
+    """The LLM the application copilot sees: none (AI off) unless a test installs a fake provider."""
+    return LLMSwitch()
+
+
+@pytest.fixture
+def copilot_runtime(session_factory: sessionmaker[Session], copilot_llm: LLMSwitch) -> CopilotRuntime:
+    return CopilotRuntime(
+        settings=get_settings(),
+        session_factory=session_factory,
+        llm_provider_factory=lambda: copilot_llm.provider,
+        sleep=lambda _seconds: None,
+    )
+
+
+@pytest.fixture
 def make_client(
     session_factory: sessionmaker[Session],
     resume_runtime: ResumeRuntime,
     job_runtime: JobRuntime,
     match_runtime: MatchRuntime,
     ats_runtime: AtsRuntime,
+    copilot_runtime: CopilotRuntime,
 ) -> Iterator[Callable[[], TestClient]]:
     """Build independent HTTP clients (separate cookie jars = separate browsers)."""
 
@@ -238,6 +257,7 @@ def make_client(
     app.dependency_overrides[get_job_runtime] = lambda: job_runtime
     app.dependency_overrides[get_match_runtime] = lambda: match_runtime
     app.dependency_overrides[get_ats_runtime] = lambda: ats_runtime
+    app.dependency_overrides[get_copilot_runtime] = lambda: copilot_runtime
     clients: list[TestClient] = []
 
     def _factory() -> TestClient:
@@ -254,6 +274,7 @@ def make_client(
     app.dependency_overrides.pop(get_job_runtime, None)
     app.dependency_overrides.pop(get_match_runtime, None)
     app.dependency_overrides.pop(get_ats_runtime, None)
+    app.dependency_overrides.pop(get_copilot_runtime, None)
 
 
 @pytest.fixture
