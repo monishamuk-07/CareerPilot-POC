@@ -227,6 +227,11 @@ def _section_kind(heading: str | None) -> str:
     return "other"
 
 
+def section_kind(heading: str | None) -> str:
+    """Classify a description heading: "responsibilities", "required", "preferred", or "other"."""
+    return _section_kind(heading)
+
+
 def analyse_blocks(title: str, blocks: list[TextBlock]) -> DescriptionAnalysis:
     sections: list[Section] = split_sections(blocks)
     responsibilities: list[str] = []

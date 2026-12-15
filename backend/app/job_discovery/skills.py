@@ -241,28 +241,55 @@ def _compiled() -> tuple[_Compiled, ...]:
     return tuple(compiled)
 
 
+def skill_mentions(line: str) -> list[tuple[int, int, str]]:
+    """``(start, end, canonical name)`` of each skill mentioned in one line, in order of position."""
+    hits: list[tuple[int, int, SkillTerm]] = []
+    for item in _compiled():
+        match = item.pattern.search(line)
+        if match:
+            hits.append((match.start(), match.end(), item.term))
+    # "GitHub Actions" also contains "GitHub": keep only the longest overlapping name.
+    hits = [
+        hit for hit in hits
+        if not any(
+            other[0] <= hit[0] and hit[1] <= other[1] and (other[1] - other[0]) > (hit[1] - hit[0])
+            and other[2].name != hit[2].name
+            for other in hits
+        )
+    ]
+    has_other_language = any(term.is_language and not term.needs_language_context for _, _, term in hits)
+    return [
+        (start, end, term.name)
+        for start, end, term in sorted(hits, key=lambda hit: hit[0])
+        if not (term.needs_language_context and not has_other_language)
+    ]
+
+
 def find_skills(text: str) -> list[str]:
     """Canonical skill names found in ``text``, in order of first appearance, without duplicates."""
     found: dict[str, int] = {}
     for line in text.splitlines() or [text]:
-        hits: list[tuple[int, int, SkillTerm]] = []
-        for item in _compiled():
-            match = item.pattern.search(line)
-            if match:
-                hits.append((match.start(), match.end(), item.term))
-        # "GitHub Actions" also contains "GitHub": keep only the longest overlapping name.
-        hits = [
-            hit for hit in hits
-            if not any(
-                other[0] <= hit[0] and hit[1] <= other[1] and (other[1] - other[0]) > (hit[1] - hit[0])
-                and other[2].name != hit[2].name
-                for other in hits
-            )
-        ]
-        has_other_language = any(term.is_language and not term.needs_language_context for _, _, term in hits)
-        for _position, _end, term in sorted(hits, key=lambda hit: hit[0]):
-            if term.needs_language_context and not has_other_language:
-                continue
-            found.setdefault(term.name, len(found))
+        for _start, _end, name in skill_mentions(line):
+            found.setdefault(name, len(found))
     # "Go" can come from two vocabulary entries; dict keys already deduplicate.
     return [name for name, _ in sorted(found.items(), key=lambda item: item[1])]
+
+
+def surface_forms(text: str, skill: str) -> set[str]:
+    """How ``text`` writes ``skill``: the matched spellings, case-folded ({"k8s"}, {"kubernetes"}).
+
+    Two texts that share a surface form name the skill identically (an exact keyword
+    match); two texts that only share the canonical skill use different aliases
+    (a recognised synonym, e.g. "Postgres" and "PostgreSQL").
+    """
+    forms: set[str] = set()
+    for item in _compiled():
+        if item.term.name != skill:
+            continue
+        for match in item.pattern.finditer(text):
+            forms.add(" ".join(match.group(0).casefold().replace("-", " ").split()))
+    return forms
+
+
+def is_programming_language(skill: str) -> bool:
+    return any(term.is_language for term in VOCABULARY if term.name == skill)

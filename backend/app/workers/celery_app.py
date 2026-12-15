@@ -1,4 +1,4 @@
-"""Celery application for background jobs (resume parsing, job ingestion, embeddings, matching).
+"""Celery application for background jobs (resume parsing, job ingestion, embeddings, matching, ATS).
 
 Start a worker from the ``backend`` folder with:
     celery -A app.workers.celery_app worker --loglevel=info

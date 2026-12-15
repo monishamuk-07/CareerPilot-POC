@@ -40,3 +40,32 @@ def test_matching_tasks_are_registered_with_limits_and_retries() -> None:
     assert "careerpilot.matches.refresh_stale" in celery_app.tasks
     # The periodic stale-match refresh is off unless MATCH_AUTO_REFRESH_INTERVAL_MINUTES is set.
     assert "refresh-stale-matches" not in celery_app.conf.beat_schedule
+
+
+def test_ats_task_is_registered_with_limits_and_retries() -> None:
+    task = celery_app.tasks["careerpilot.ats.analyze"]
+    assert task.acks_late and task.reject_on_worker_lost and task.max_retries >= 0
+    assert task.soft_time_limit and task.time_limit > task.soft_time_limit
+
+
+def test_ats_task_failures_never_log_exception_messages(monkeypatch, caplog) -> None:  # type: ignore[no-untyped-def]
+    """Exception messages can contain resume or job text; only the type and location are logged."""
+    import logging
+
+    from app.services import ats_runner, ats_runtime
+
+    class ExplodingRunner:
+        def __init__(self, _runtime: object) -> None:
+            pass
+
+        def process(self, *_args: object, **_kwargs: object) -> None:
+            raise ValueError("Senior engineer at Secret Corp, jane@example.com")
+
+    monkeypatch.setattr(ats_runner, "AtsRunner", ExplodingRunner)
+    monkeypatch.setattr(ats_runtime, "get_ats_runtime", lambda: None)
+    task = celery_app.tasks["careerpilot.ats.analyze"]
+    with caplog.at_level(logging.DEBUG):
+        result = task.apply(kwargs={"analysis_id": "00000000-0000-0000-0000-000000000001"})
+    assert result.successful() and result.result == "failed"
+    assert "error=ValueError" in caplog.text
+    assert "Secret Corp" not in caplog.text and "jane@example.com" not in caplog.text
