@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { TrackApplicationButton } from "@/components/applications/track-application-button";
 import { StatusBadges, WorkplaceBadge } from "@/components/jobs/job-badges";
 import { ComponentBars, LabelBadge, ScoreRing } from "@/components/matches/score-visuals";
 import { Alert } from "@/components/ui/alert";
@@ -222,6 +223,7 @@ export function MatchDetailView() {
             View full job
             <ExternalLink className="size-4" aria-hidden />
           </Link>
+          <TrackApplicationButton jobId={job.id} className="self-start" />
         </div>
       </header>
 

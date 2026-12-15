@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { TrackApplicationButton } from "@/components/applications/track-application-button";
 import { ApplyLink, Attribution, Badge, EmploymentBadge, StatusBadges, WorkplaceBadge } from "@/components/jobs/job-badges";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -171,7 +172,10 @@ export function JobDetailView() {
         <h1 className="mt-3 text-2xl font-semibold tracking-tight text-slate-900">{job.title}</h1>
         <p className="mt-1 text-base font-medium text-slate-700">{job.company_name ?? "Company not stated"}</p>
         <div className="mt-5 flex flex-wrap items-end justify-between gap-4">
-          <ApplyLink job={job} />
+          <div className="flex flex-wrap items-start gap-3">
+            <ApplyLink job={job} />
+            <TrackApplicationButton jobId={job.id} />
+          </div>
           {job.is_manual && (
             <Button variant="ghost" className="h-10 text-red-700 hover:bg-red-50" onClick={remove} loading={deleting}>
               {!deleting && <Trash2 className="size-4" aria-hidden />}

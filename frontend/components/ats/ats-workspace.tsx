@@ -38,7 +38,17 @@ function message(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
 }
 
-function JobPicker({ selected, onSelect }: { selected: JobSummary | null; onSelect: (job: JobSummary) => void }) {
+export function JobPicker({
+  selected,
+  onSelect,
+  legend = "Job to analyse against",
+  name = "ats-job",
+}: {
+  selected: JobSummary | null;
+  onSelect: (job: JobSummary) => void;
+  legend?: string;
+  name?: string;
+}) {
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [jobs, setJobs] = useState<JobsLoad>({ status: "loading" });
@@ -92,7 +102,7 @@ function JobPicker({ selected, onSelect }: { selected: JobSummary | null; onSele
       )}
       {jobs.status === "ready" && jobs.items.length > 0 && (
         <fieldset>
-          <legend className="sr-only">Job to analyse against</legend>
+          <legend className="sr-only">{legend}</legend>
           <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
             {jobs.items.map((job) => (
               <li key={job.id}>
@@ -104,7 +114,7 @@ function JobPicker({ selected, onSelect }: { selected: JobSummary | null; onSele
                 >
                   <input
                     type="radio"
-                    name="ats-job"
+                    name={name}
                     className="mt-1"
                     checked={selected?.id === job.id}
                     onChange={() => onSelect(job)}

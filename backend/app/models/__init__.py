@@ -1,5 +1,6 @@
 """SQLAlchemy ORM models. Import every model module here so Alembic can see them."""
 
+from app.models.application import Application, ApplicationDocument, ApplicationStatusEvent
 from app.models.ats_analysis import (
     AtsAnalysis,
     AtsKeywordResult,
@@ -19,6 +20,9 @@ from app.models.resume_extraction import ResumeExtraction
 from app.models.user import User
 
 __all__ = [
+    "Application",
+    "ApplicationDocument",
+    "ApplicationStatusEvent",
     "AtsAnalysis",
     "AtsKeywordResult",
     "AtsRecommendation",

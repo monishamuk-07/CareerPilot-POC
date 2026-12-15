@@ -229,3 +229,42 @@ def analyze_resume_ats_task(self: Any, analysis_id: str) -> str:
         logger.info("Retrying ATS analysis: id=%s code=%s countdown=%s", analysis_id, outcome.error_code, countdown)
         raise self.retry(kwargs={"analysis_id": analysis_id}, countdown=countdown)
     return outcome.status
+
+
+# --------------------------------------------------------------------------- application copilot (Phase 7)
+@celery_app.task(
+    name="careerpilot.copilot.generate",
+    bind=True,
+    # A redelivered or duplicate task is harmless: the document is claimed atomically (queued -> running).
+    acks_late=True,
+    reject_on_worker_lost=True,
+    ignore_result=True,
+    max_retries=_settings.copilot_task_max_retries,
+    soft_time_limit=_settings.copilot_task_time_limit_seconds,
+    time_limit=_settings.copilot_task_time_limit_seconds + 30,
+)
+def generate_application_document_task(self: Any, document_id: str) -> str:
+    """Generate one draft. The argument is a document id only, never profile, job or draft text."""
+    from app.services.copilot_runner import CopilotRunner
+    from app.services.copilot_runtime import get_copilot_runtime
+
+    try:
+        parsed = uuid.UUID(document_id)
+    except ValueError:
+        logger.error("Draft task received an invalid id")
+        return "invalid"
+    final_attempt = self.request.retries >= self.max_retries
+    try:
+        outcome = CopilotRunner(get_copilot_runtime()).process(parsed, final_attempt=final_attempt)
+    except Exception as exc:
+        # The runner has already recorded the failure. Not re-raised: Celery would log the exception's
+        # message, which can contain profile or job text. Log the type and location only.
+        frame = traceback.extract_tb(exc.__traceback__)[-1] if exc.__traceback__ else None
+        where = f"{os.path.basename(frame.filename)}:{frame.lineno}" if frame else "unknown"
+        logger.error("Draft task failed: id=%s error=%s at=%s", document_id, type(exc).__name__, where)
+        return "failed"
+    if outcome.status == "requeued":
+        countdown = 30 * 2**self.request.retries
+        logger.info("Retrying draft: id=%s code=%s countdown=%s", document_id, outcome.error_code, countdown)
+        raise self.retry(kwargs={"document_id": document_id}, countdown=countdown)
+    return outcome.status

@@ -2,13 +2,30 @@
 
 AI-powered job discovery, resume intelligence, and career management platform.
 
-> **Status: Phase 6 (ATS resume analyzer) implemented.** Users can register, sign in,
+> **Status: Phase 7 (AI application copilot) implemented.** Users can register, sign in,
 > upload a PDF or DOCX resume and review the structured candidate profile extracted from it,
 > browse and filter jobs ingested from official job APIs (Greenhouse, Lever, Adzuna, Jooble),
 > add job descriptions they found elsewhere, see jobs ranked against their profile with
-> an explained relevance score, and check a resume against a saved job or a pasted job
-> description with an explained ATS compatibility estimate and a PDF report. Tailoring and
-> the application tracker are planned for later phases.
+> an explained relevance score, check a resume against a job with an explained ATS
+> compatibility estimate, and track their applications with AI-drafted cover letters,
+> outreach messages and interview preparation grounded in their own profile. Resume
+> tailoring (a resume optimizer) is planned for a later phase.
+
+## Features
+
+| Area | What it does |
+|---|---|
+| Accounts | Registration, sign-in and sign-out with server-side sessions, HttpOnly cookies and CSRF protection; account editing. |
+| Resumes and profile | PDF/DOCX upload, text extraction, optional AI extraction of a structured career profile (every value checked against the resume text), and an editable profile where your corrections always win. |
+| Jobs | Ingestion from permitted job APIs with deduplication, search and filters, job details with sources, and manual jobs you paste yourself. |
+| Matches | Local embeddings and pgvector retrieval with an explained relevance score (semantic, skills, experience) for each job. |
+| ATS analyzer | A deterministic, explained ATS compatibility estimate of a resume against a job, rule-based and optional AI suggestions, history, and a PDF report. |
+| Application tracker | One record per job you are pursuing, from a saved job, a match, an ATS check or a pasted description; seven statuses (`saved`, `applied`, `assessment`, `interview`, `offered`, `rejected`, `withdrawn`) with a dated history; notes, next step, linked resume and ATS analysis; a dashboard with counts, filters, search and sorting. |
+| Application copilot | Drafts of a **cover letter**, a **LinkedIn connection note**, an **outreach email** and **interview preparation** (likely questions with answer points and gaps to prepare for). Every statement about you must cite verified facts from your profile and is checked before it is shown; each draft lists its sources, can be edited, and keeps a version history. Drafts download as TXT, DOCX or PDF. |
+| Background work | Celery with Redis for resume processing, ingestion, matching, ATS analyses and drafts; each also has an `inline` mode for local development without Redis. |
+
+**CareerPilot never submits applications or sends messages.** It writes drafts for you to
+review, edit, copy or download, and send yourself.
 
 ## Repository layout
 
@@ -16,9 +33,9 @@ AI-powered job discovery, resume intelligence, and career management platform.
 CareerPilot-POC/
 ├── frontend/              Next.js 16 (App Router) + TypeScript + Tailwind 4
 │   ├── app/(auth)/        /login, /register
-│   ├── app/(app)/         /dashboard, /resumes, /candidate-profile, /jobs, /matches, /profile (signed-in area)
-│   ├── components/        UI primitives, auth forms, app shell, resumes, candidate profile, jobs, matches
-│   ├── lib/               API client, auth/resume/profile/job/match APIs, validation, formatting
+│   ├── app/(app)/         /dashboard, /resumes, /candidate-profile, /jobs, /matches, /ats, /applications, /profile (signed-in area)
+│   ├── components/        UI primitives, auth forms, app shell, resumes, candidate profile, jobs, matches, ATS, applications
+│   ├── lib/               API client, auth/resume/profile/job/match/ATS/application APIs, validation, formatting
 │   ├── tests/             Vitest component and unit tests
 │   ├── types/             Shared TypeScript types
 │   └── proxy.ts           Redirects signed-out visitors away from private pages
@@ -34,6 +51,8 @@ CareerPilot-POC/
 │   │   ├── agents/        LangGraph workflows (later phases)
 │   │   ├── rag/           Embedding providers, document chunking and hashing, pgvector search
 │   │   ├── matching/      Skill evidence, experience, and match scoring
+│   │   ├── ats/           ATS description analysis, scoring, suggestions, redaction, PDF report
+│   │   ├── copilot/       Draft facts, prompts, grounding validation, rule-based interview prep, rendering, exports
 │   │   ├── parsers/       File validation, PDF (PyMuPDF) and DOCX (python-docx) text extraction
 │   │   ├── llm/           LLM provider adapters (OpenAI-compatible, Ollama)
 │   │   ├── storage/       Private file storage (local filesystem backend)
@@ -97,6 +116,13 @@ Edit `.env`:
 | `MATCH_WEIGHT_SEMANTIC`, `MATCH_WEIGHT_SKILLS`, `MATCH_WEIGHT_EXPERIENCE` | Score weights, 0.6/0.3/0.1 by default. Must add up to 1. |
 | `MATCH_UNKNOWN_COMPONENT_SCORE`, `MATCH_SEMANTIC_FLOOR`, `MATCH_SEMANTIC_CEILING` | Value for a component that cannot be assessed (50, capped at the semantic score), and the similarity range mapped to 0–100 (0.25–0.90). |
 | `MATCH_CANDIDATE_POOL`, `MATCH_TASK_TIME_LIMIT_SECONDS`, `MATCH_TASK_MAX_RETRIES`, `MATCH_AUTO_REFRESH_INTERVAL_MINUTES` | Jobs scored per refresh (300), task limits (900 s, 2 retries), and the beat interval for refreshing out-of-date matches (0 = off). |
+| `ATS_PROCESSING_MODE`, `ATS_WEIGHT_*`, `ATS_*` | ATS analyzer settings (Phase 6); see `.env.example` for each one and its default. |
+| `COPILOT_PROCESSING_MODE` | `celery` (default) or `inline` (local development without Redis): where drafts are generated. |
+| `COPILOT_MAX_ACTIVE_PER_USER` | Drafts one user may have queued or running at once, 1–20. Default 3. |
+| `COPILOT_MAX_VERSIONS_PER_KIND` | Versions kept per application and draft kind, 1–50. Default 10. Older finished versions are deleted when a new one is requested. |
+| `COPILOT_MAX_FACT_CHARS` | Characters of verified profile facts sent to the LLM, 2000–100000. Default 12000. Facts never include your name, contact details or notes. |
+| `COPILOT_MAX_JD_CHARS` | Characters of the job description sent to the LLM, 1000–30000. Default 8000. |
+| `COPILOT_TASK_TIME_LIMIT_SECONDS`, `COPILOT_TASK_MAX_RETRIES` | Worker time limit per attempt (300 s, 30–3600) and retries after a temporary database error (2, 0–5). |
 
 The frontend reads one optional variable, `BACKEND_URL` (default `http://localhost:8000`), from `frontend/.env.local`.
 
@@ -171,6 +197,22 @@ same `EMBEDDING_*` settings. Without Redis, set `MATCH_PROCESSING_MODE=inline`.
 Redis, set `JOB_INGESTION_MODE=inline` and run ingestion from the CLI (see
 [Job discovery](#job-discovery-architecture)).
 
+ATS analyses (`careerpilot.ats.analyze`) and application drafts (`careerpilot.copilot.generate`)
+run on the same worker; no extra queue is needed. Without Redis, set
+`ATS_PROCESSING_MODE=inline` and `COPILOT_PROCESSING_MODE=inline`.
+
+A minimal local setup without Redis, Celery or an LLM therefore uses:
+
+```dotenv
+RESUME_PROCESSING_MODE=inline
+JOB_INGESTION_MODE=inline
+MATCH_PROCESSING_MODE=inline
+ATS_PROCESSING_MODE=inline
+COPILOT_PROCESSING_MODE=inline
+LLM_PROVIDER=disabled          # no AI extraction; only rule-based interview preparation
+EMBEDDING_PROVIDER=disabled    # or install requirements-ml.txt for matching
+```
+
 ## Database migrations
 
 ```powershell
@@ -178,6 +220,8 @@ cd backend
 .\.venv\Scripts\Activate.ps1
 alembic upgrade head                      # apply all migrations
 alembic current                           # show the applied revision
+alembic downgrade 0006_ats_analyzer       # undo Phase 7 (drops applications, status events and drafts)
+alembic downgrade 0005_job_matching       # undo Phase 6 (drops the ATS analysis tables)
 alembic downgrade 0004_job_discovery      # undo Phase 5 (drops the embedding and match tables)
 alembic downgrade 0003_resume_intelligence # undo Phase 4 (drops the job tables and users.is_admin)
 alembic downgrade 0002_users_auth_sessions # undo Phase 3 (drops the three resume tables)
@@ -192,6 +236,8 @@ alembic revision -m "describe change"     # create a new migration
 | `0003_resume_intelligence` | Creates `resumes` (file metadata, private storage key, status, error code, extracted text), `resume_extractions` (one validated extraction per resume, JSON/JSONB, schema version, model, warnings) and `candidate_profiles` (one per user: AI data plus `user_overrides`). Rows cascade from `users`; an extraction can only reference a resume of the same user (composite foreign key). Fully reversible. Downgrading deletes the rows but not the stored files. |
 | `0004_job_discovery` | Adds `users.is_admin` (default false) and creates `jobs` (canonical job record; unique `(source, source_job_id)`; check constraints on enums, ranges and ownership; indexes for active/newest, owner, dedup key, canonical URL hash, content hash, country, expiry), `job_source_listings` (one row per provider listing, linked to a canonical job, unique `(source, source_job_id)`) and `job_ingestion_runs` (per-source run history and statistics; a partial unique index allows only one running run per source). Fully reversible. |
 | `0005_job_matching` | Creates `job_embeddings` and `candidate_embeddings` (one `vector(384)` per job or user, with model name and content hash; cascade on delete), `match_runs` (status, trigger, attempts, statistics, error code; a partial unique index allows one queued or running run per user) and `job_matches` (unique `(user_id, job_id)`; overall and component scores with range checks, skills, JSON details, profile/job/scoring fingerprints, model; indexed by user and score). No approximate vector index. Fully reversible. |
+| `0006_ats_analyzer` | Creates `ats_analyses` (resume, optional job or pasted description, status, fingerprints, overall estimate; a partial unique index allows one active analysis per resume and description) and its result tables `ats_score_components`, `ats_keyword_results`, `ats_structure_checks` and `ats_recommendations`. JSON columns are JSONB on PostgreSQL. Fully reversible. |
+| `0007_application_copilot` | Creates `applications` (job copy and optional link to `jobs`, pasted description, status, notes, next step, linked resume and ATS analysis; a partial unique index `uq_applications_user_job` allows each job to be tracked once per user), `application_status_events` (append-only status history) and `application_documents` (draft kind, version, status, options, validated content, cited facts, your edits, fingerprints; a partial unique index `uq_application_documents_one_active` allows one queued or running draft per application and kind). Links to jobs, resumes and ATS analyses are `ON DELETE SET NULL`; deleting the user or the application cascades. Fully reversible; downgrading deletes all applications and drafts. |
 
 ## Run the full stack with Docker Compose
 
@@ -221,7 +267,34 @@ The backend image installs the CPU build of PyTorch and `requirements-ml.txt` (s
 argument `INSTALL_ML=false` to skip them). The model is cached in the `model_cache` volume.
 
 > The Compose and Dockerfile changes for Phases 3, 4 and 5 have not been run yet (Docker was
-> not available when they were written). Treat them as untested.
+> not available when they were written). Treat them as untested. Phases 6 and 7 added no new
+> services: the ATS analyzer and the copilot use the existing worker.
+
+## Deployment guidance
+
+CareerPilot has not been deployed to production yet. Before doing so:
+
+- **Secrets.** Generate a new `JWT_SECRET_KEY` (at least 32 characters) and database password;
+  keep `LLM_API_KEY` server-side only. Never reuse the values from `.env.example`.
+- **HTTPS and cookies.** Serve the site over HTTPS and set `COOKIE_SECURE=true`. Keep the
+  browser on one origin: the frontend forwards `/api/v1/*` to the API (`BACKEND_URL` is read when
+  the frontend is **built**, so set it before `npm run build`).
+- **Keep-alive.** When the API sits behind the Next.js server or a reverse proxy, start uvicorn
+  with a keep-alive longer than the proxy's, for example
+  `uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 75`. With uvicorn's
+  default (5 s) the proxy can reuse a connection the API has just closed, and a request then
+  fails with a 500 ("socket hang up") that never reaches the API. This was observed during
+  Phase 7 validation and disappeared with `--timeout-keep-alive 75`.
+- **Body size.** The API rejects oversized bodies for uploads, manual jobs, ATS analyses and
+  applications (413). Also cap the body size at the reverse proxy.
+- **Workers.** Run Redis, at least one Celery worker with the same `.env` and storage volume as
+  the API, and **exactly one** beat process. All `*_PROCESSING_MODE` settings should be
+  `celery`; `inline` is for local development only (work is lost if the API restarts).
+- **Rate limits** are kept in memory per API process. With several API processes or instances,
+  each counts separately until a Redis-backed limiter is added.
+- **Migrations.** Run `alembic upgrade head` once per release, before starting the new API and
+  worker versions. Back up the database first: downgrades drop the tables of later phases.
+- **Logs** contain IDs, codes and counts only; keep it that way when adding logging.
 
 ## Tests
 
@@ -237,9 +310,9 @@ The suite has three kinds of tests:
 
 | Kind | Files | Needs |
 |---|---|---|
-| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py`, `test_ats_scoring.py`, `test_ats_jd_analysis.py`, `test_ats_structure_and_suggestions.py`, `test_ats_scenarios.py` (realistic AI/ML, backend, data, frontend and unrelated examples) | Nothing |
-| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_ats_api.py`, `test_ats_ai_privacy.py`, `test_ats_redaction.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
-| PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py`, `test_matching_pipeline.py` (pgvector search), `test_ats_postgres.py` (ATS constraints, JSONB, cascades, rollback, 0005 ↔ 0006) | A live PostgreSQL with pgvector |
+| Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py`, `test_ats_scoring.py`, `test_ats_jd_analysis.py`, `test_ats_structure_and_suggestions.py`, `test_ats_scenarios.py` (realistic AI/ML, backend, data, frontend and unrelated examples), `test_llm_structured.py` (structured-output retries), `test_copilot_generation.py` (facts, grounding validation, generation, rule-based interview prep, exports) | Nothing |
+| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_ats_api.py`, `test_ats_ai_privacy.py`, `test_ats_redaction.py`, `test_applications_api.py` (tracker), `test_application_documents_api.py` (drafts, privacy of LLM payloads and logs, versions, staleness, exports), `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
+| PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py`, `test_matching_pipeline.py` (pgvector search), `test_ats_postgres.py` (ATS constraints, JSONB, cascades, rollback, 0005 ↔ 0006), `test_application_postgres.py` (tracker and draft constraints, partial unique indexes, JSONB, SET NULL and cascades, 0006 ↔ 0007) | A live PostgreSQL with pgvector |
 
 No test calls a real LLM or needs Redis. LLM answers come from a fake provider
 (`app/tests/fakes.py`); HTTP adapters are tested against a mocked transport; resumes are
@@ -270,9 +343,14 @@ Remove-Item Env:TEST_DATABASE_URL
 cd frontend
 npx tsc --noEmit
 npm run lint
-npm test          # Vitest + Testing Library (jsdom): match and ATS formatting, components, page states
+npm test          # Vitest + Testing Library (jsdom): match, ATS and application formatting, components, page states
 npm run build
 ```
+
+The application tests cover the dashboard (filters, empty and error states), the new-application
+form, the workspace (status changes, details, deleting), the draft panel (every draft state,
+failures, retry, citations, edits, version history, downloads, review notices) and the
+**Track application** buttons on job, match and ATS pages, including an already-tracked job.
 
 ## Authentication architecture
 
@@ -289,7 +367,7 @@ Browser ──► Next.js (localhost:3000) ── rewrite /api/v1/* ──► Fa
 - **CSRF protection** uses the signed double-submit pattern. `cp_csrf` is a readable cookie containing `HMAC(JWT_SECRET_KEY, session_id)`. The frontend echoes it in the `X-CSRF-Token` header on every POST, PATCH, and DELETE. The server recomputes the value, so a token from another session or a forged cookie is rejected. `SameSite=Lax` adds a second layer.
 - **Authorization.** The current user always comes from the verified session (`app/api/deps.py`). There are no `/users/{id}` routes. Request bodies reject unknown fields, so a client cannot set `id`, `is_active`, or the password hash.
 - **Safe errors.** Validation errors return the field location and message but never the submitted value. Login failures do not say whether the email exists. Logs record user ids only, never emails, passwords, or tokens.
-- **Frontend guard.** `proxy.ts` redirects visitors without a session cookie from `/dashboard`, `/resumes`, `/candidate-profile`, and `/profile` to `/login?next=…`. That is a quick check only: the signed-in layout also calls `/api/v1/auth/me` and redirects on 401. Post-login redirects accept same-site paths only.
+- **Frontend guard.** `proxy.ts` redirects visitors without a session cookie from `/dashboard`, `/resumes`, `/candidate-profile`, `/jobs`, `/matches`, `/ats`, `/applications`, and `/profile` to `/login?next=…`. That is a quick check only: the signed-in layout also calls `/api/v1/auth/me` and redirects on 401. Post-login redirects accept same-site paths only.
 
 ## Resume intelligence architecture
 
@@ -790,6 +868,149 @@ backoff (`ATS_TASK_MAX_RETRIES`); permanent problems fail with an error code. An
 in `queued` or `running` for longer than the task time limit is reported as stalled and can be
 retried. With `ATS_PROCESSING_MODE=inline` the API runs it after responding (no Redis needed).
 
+## Application copilot architecture
+
+The copilot has two parts: an **application tracker** and **drafts** written for one
+application. Drafts are suggestions for you to review. **CareerPilot never submits an
+application, never sends a message and never contacts anyone on your behalf.** There is no
+"send" action anywhere in the product: you copy or download a draft and send it yourself.
+
+Code: `app/copilot/` (facts, prompts, validation, generation, rule-based interview prep,
+rendering, exports), `app/services/application_service.py` (tracker),
+`app/services/document_service.py` (drafts, versions, staleness, retry),
+`app/services/copilot_runner.py` (background processing), `app/api/routes/applications.py` and
+`app/api/routes/application_documents.py`. Frontend: `/applications` (dashboard),
+`/applications/new` and `/applications/[applicationId]` (workspace with details, status
+history and drafts).
+
+### Tracker
+
+- An application is created from a saved or discovered job, a match, an ATS check, or a pasted
+  job description (with a title; 150–30,000 characters, the same rules as the ATS analyzer).
+  Every job, match and ATS page has a **Track application** button.
+- Each job can be tracked **once per user** (a partial unique index). Tracking it again returns
+  the existing application (`200`, `created: false`) and the page says it was already tracked.
+- The job's title, company, location and link are copied when you track it, so the application
+  stays readable if the job is later removed (the link to the job is then cleared).
+- Seven statuses: `saved`, `applied`, `assessment`, `interview`, `offered`, `rejected`,
+  `withdrawn`. Any status can follow any other; each change is recorded in an append-only
+  history with an optional note and date (back-dating is allowed; future dates are not). Moving to `applied` sets the
+  applied date if it is empty. Marking an application `applied` only records what you did; it
+  does not apply anywhere.
+- You can link one of your resumes and one of your ATS analyses. Both must belong to you; links
+  to someone else's records are reported as 404. Deleting a linked resume or analysis keeps the
+  application and clears the link.
+- Notes (up to 10,000 characters) and the next step are private: they are never sent to an LLM
+  and never written to logs.
+
+### Drafts
+
+| Kind | What you get |
+|---|---|
+| `cover_letter` | Paragraphs of sentences, each with the profile facts it relies on. |
+| `outreach_linkedin` | A short connection note; the page warns when your edited text exceeds LinkedIn's 300-character limit. |
+| `outreach_email` | A subject line and a short message. |
+| `interview_prep` | Likely technical, role and behavioural questions, each with answer points drawn from your facts and the job requirement it tests, plus gaps to prepare for. |
+
+Options: tone (`professional`, `warm`, `concise`, `enthusiastic`), length (`short`, `medium`,
+`long`), up to five focus skills (each must be shown by your profile, otherwise the request is
+refused with 422), the recipient's role, and the recipient's name.
+
+```
+POST /applications/{id}/documents  (kind + options)
+   │  ownership, a job description and profile facts must exist,
+   │  one queued or running draft per kind (a repeat returns it, created: false),
+   │  COPILOT_MAX_ACTIVE_PER_USER drafts in progress
+   ▼
+application_documents row (queued, next version) ──► Celery task careerpilot.copilot.generate
+   │                                                    (or inline in development)
+   ├─ verified facts from your career profile (ids such as role-1-b2), name and contact details removed
+   ├─ job context: description, title, company, requirements, gaps from a linked ATS analysis
+   ├─ LLM structured output (Pydantic), every sentence citing fact ids
+   ├─ grounding check per sentence; too many failures → retried with the reasons → llm_ungrounded
+   └─ interview prep only: rule-based questions when no LLM is configured or it fails
+   ▼
+validated content + cited facts + validation summary (succeeded), or an error code (failed)
+```
+
+**Grounding.** The facts are the only source of information about you: profile values the AI
+extracted from your resume (each checked against the resume text when extracted) and your own
+corrections, which take precedence. Each sentence is checked on its own
+(`app/copilot/validation.py`) and dropped when:
+
+- a claim cites no fact, or a fact id that does not exist;
+- it names a skill or a job requirement the cited facts do not show (a motivation sentence may
+  mention a job skill only as interest, never as experience);
+- it contains a number that is not in the cited facts, or more years of experience than your
+  dated experience;
+- it contains a proper name (employer, school, product, certification) that is not in the facts
+  or, for non-claims, in the job description;
+- it states first-person experience without citing a fact;
+- it contains a contact placeholder or an unknown placeholder.
+
+An answer is accepted when at least 60% of its sentences pass and enough remain (cover letter 3,
+email 2, LinkedIn 1, interview prep 3 questions). Otherwise the model is asked again with the
+reasons (codes and counts only, never text), and the draft fails as `llm_ungrounded` if it keeps
+failing. Dropped sentences are never shown; the draft reports how many were removed and why.
+Where a metric would help, the model writes a placeholder such as `[number]`, and the draft is
+marked as needing your input.
+
+**Citations.** Every draft lists the facts it cites; each sentence or answer point links to its
+sources in the workspace. If your profile was flagged for review when the draft was written, the
+draft says so.
+
+**What the AI receives.** Only the verified facts (at most `COPILOT_MAX_FACT_CHARS`), the job
+description (at most `COPILOT_MAX_JD_CHARS`), the job title, company, extracted requirements,
+and your tone, length, focus skills and recipient role. It **never** receives your name, email,
+phone, location, profile links, your notes, status notes, or the recipient's name: facts are
+built without those fields and free text is passed through contact-detail and identity
+redaction. Greetings, your name and the recipient's name are filled in on the server after
+validation, when the draft is shown or exported. Logs contain IDs, error codes and counts only,
+never prompts, draft text or names.
+
+**Without an LLM** (`LLM_PROVIDER=disabled`), interview preparation still works with
+rule-based questions (`method: "rules"`). Cover letters and outreach messages fail with
+`llm_not_configured`, because a template would read like written claims; the page explains this.
+
+**Errors.** A failed draft has an error code and a safe message: `llm_not_configured`,
+`llm_timeout`, `llm_unavailable`, `llm_invalid_output`, `llm_ungrounded`, `profile_empty`,
+`database_unavailable`, `queue_unavailable` or `internal_error`. Failed drafts can be retried.
+
+### Editing, versions and staleness
+
+- **Editing.** You can edit a finished draft (up to 20,000 characters). Your edited text is what
+  is copied and downloaded; **Reset** discards your edits and shows the generated text again.
+- **Versions.** Each request creates a new version (v1, v2, …) of that kind. The newest
+  `COPILOT_MAX_VERSIONS_PER_KIND` (10) versions are kept; older finished ones are deleted when a
+  new one is requested, and a draft being written is never deleted. You can open or delete any
+  kept version.
+- **Out-of-date drafts.** Each draft stores fingerprints of the facts and the job it was written
+  from. It is shown as out of date (`stale_reasons`: `profile_changed`, `job_changed`,
+  `job_removed`) when they change; it is never rewritten automatically. Request a new version
+  when you want one.
+- **Stalled drafts.** A draft queued or running for longer than
+  `(COPILOT_TASK_TIME_LIMIT_SECONDS + 120) × (COPILOT_TASK_MAX_RETRIES + 1) + 600` seconds
+  (25 minutes with the defaults) is reported as stalled and can be retried.
+
+### Exports
+
+`GET /applications/{id}/documents/{doc}/export?format=txt|docx|pdf` downloads the draft (your
+edited text if any) as an attachment with `X-Content-Type-Options: nosniff` and
+`Cache-Control: no-store`. DOCX is built with python-docx and PDF with PyMuPDF; nothing is
+stored on disk. Only finished drafts with text can be exported (otherwise 409).
+
+### Copilot background processing
+
+`careerpilot.copilot.generate` runs on the existing Celery worker. It claims the draft
+atomically, so a duplicate delivery does nothing. A temporary database error, an LLM timeout or
+an unavailable LLM re-queues it with exponential backoff (30 s, 60 s, …; at most
+`COPILOT_TASK_MAX_RETRIES` times); other failures, and the last attempt, fail the draft with an
+error code. Unexpected errors are logged by type and code location only. If Redis is
+unreachable when a draft is requested, the API answers 503 and the draft is marked `failed`
+with `queue_unavailable` so it can be retried. With `COPILOT_PROCESSING_MODE=inline` the API
+generates the draft after responding (no Redis needed). Deleting an application while a draft
+is being written deletes the draft too; the task then stops without saving anything.
+
 ## API endpoints
 
 All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:8000/docs>.
@@ -834,6 +1055,19 @@ All endpoints are under `/api/v1`. Interactive docs are at <http://localhost:800
 | POST | `/ats/analyses/{id}/retry` | Yes | Yes | 202 the same analysis queued again (failed or stalled only) | 401, 403, 404, 409 not retryable, 429, 503 |
 | POST | `/ats/analyses/{id}/rerun` | Yes | Yes | 202 a new analysis with the same resume and job | 401, 403, 404, 409, 429, 503 |
 | DELETE | `/ats/analyses/{id}` | Yes | Yes | 204, deletes the analysis and its results | 401, 403, 404, 409 still running |
+| POST | `/applications` | Yes | Yes | 201 `{application, created: true}`; 200 with `created: false` when the job is already tracked | 401, 403, 404 job, resume or ATS analysis not found, 413, 422 invalid input or description, 429 |
+| GET | `/applications` | Yes | No | 200 `{items, page, page_size, total, total_pages, counts}` (counts per status) | 401, 422, 429 |
+| GET | `/applications/{id}` | Yes | No | 200 details: job copy and description, notes, linked resume, status history, related ATS analyses | 401, 404, 429 |
+| PATCH | `/applications/{id}` | Yes | Yes | 200 application | 401, 403, 404 (including a linked record that is not yours), 413, 422, 429 |
+| POST | `/applications/{id}/status` | Yes | Yes | 200 application with the new history entry | 401, 403, 404, 422 same status, future or naive date, 429 |
+| DELETE | `/applications/{id}` | Yes | Yes | 204, deletes the application, its history and drafts | 401, 403, 404 |
+| POST | `/applications/{id}/documents` | Yes | Yes | 202 `{document, created, mode}`; a draft of that kind already in progress is returned with `created: false` | 401, 403, 404, 409 no job description or profile facts, 413, 422 invalid options or focus skill, 429 rate limit or too many drafts in progress (`Retry-After: 30`), 503 queue unavailable |
+| GET | `/applications/{id}/documents` | Yes | No | 200 `{items}` draft summaries, newest first (`?kind=` to filter) | 401, 404, 429 |
+| GET | `/applications/{id}/documents/{doc}` | Yes | No | 200 draft: content with citations, cited facts, text, validation summary, staleness, `can_retry`, `is_stalled` | 401, 404, 429 |
+| PATCH | `/applications/{id}/documents/{doc}` | Yes | Yes | 200 draft with your edits (`edited_text: null` discards them) | 401, 403, 404, 409 no text yet, 413, 422, 429 |
+| POST | `/applications/{id}/documents/{doc}/retry` | Yes | Yes | 202 the same draft queued again (failed or stalled only) | 401, 403, 404, 409 not retryable, 429, 503 |
+| DELETE | `/applications/{id}/documents/{doc}` | Yes | Yes | 204, deletes that version | 401, 403, 404, 409 being written |
+| GET | `/applications/{id}/documents/{doc}/export?format=txt\|docx\|pdf` | Yes | No | 200 attachment | 401, 404, 409 no text yet, 422, 429 |
 
 Request bodies:
 
@@ -890,7 +1124,84 @@ reads are limited to 120 a minute and refreshes to 10 an hour.
 analyses an hour (including re-runs), 10 retries an hour, 120 reads a minute, 30 report
 downloads a minute, and at most `ATS_MAX_ACTIVE_PER_USER` (3) queued or running at once.
 
+```jsonc
+// POST /applications: a job you can see...
+{ "job_id": "<uuid>", "status": "saved", "resume_id": "<uuid>", "notes": "Referred by a former colleague" }
+// ...or a pasted description (title required; the ATS description length rules apply)
+{ "job_description": "…", "job_title": "ML Engineer", "company_name": "Acme", "application_url": "https://…",
+  "ats_analysis_id": "<uuid>" }
+// PATCH /applications/{id}  (only the fields sent change; null clears or unlinks)
+{ "next_step": "Technical interview", "next_step_at": "2027-01-12T10:00:00+01:00", "ats_analysis_id": null }
+// POST /applications/{id}/status  (occurred_at defaults to now; must include a time zone)
+{ "status": "interview", "note": "Phone screen went well", "occurred_at": "2026-12-14T09:30:00Z" }
+// POST /applications/{id}/documents
+{ "kind": "cover_letter",   // or outreach_linkedin, outreach_email, interview_prep
+  "options": { "tone": "professional", "length": "medium", "focus_skills": ["PyTorch"],
+               "recipient_role": "hiring_manager", "recipient_name": "Sam" } }  // the name is never sent to the AI
+// PATCH /applications/{id}/documents/{doc}
+{ "edited_text": "Dear Sam, …" }
+```
+
+`GET /applications` query parameters: `status` (repeatable, any of the seven), `q` (title or
+company), `sort` (`updated` | `created` | `status_changed` | `next_step`), `page` (from 1) and
+`page_size` (1–50). Rate limits per user: 60 tracker or draft writes a minute, 120 reads a
+minute, 30 new drafts an hour (including retries), 30 downloads a minute, and at most
+`COPILOT_MAX_ACTIVE_PER_USER` (3) drafts queued or running at once.
+
 When testing state-changing endpoints in Swagger UI, sign in first, then copy the `cp_csrf` cookie value into an `X-CSRF-Token` header.
+
+## Known limitations (Phase 7)
+
+- **Validated:**
+  - **PostgreSQL 16.2 with pgvector 0.6.2** (native Windows build): the full backend suite with
+    `TEST_DATABASE_URL` set ran 1038 tests, all passed, none skipped. That includes the Phase 7
+    PostgreSQL tests: constraints, partial unique indexes, JSONB, `SET NULL` and cascades.
+  - **Migrations:** an empty database upgraded to `0007`. Then
+    `0007` → `0006` → `0007` → `0006` → `0007` ran with data from every phase; users, jobs and
+    profiles were kept, and both partial unique indexes were recreated.
+  - **Redis 5.0.14 and a real Celery worker** (Windows build), against PostgreSQL over HTTP,
+    through the production frontend build:
+    - tracking, including an already-tracked job;
+    - status history;
+    - other users' records reported as 404;
+    - CSRF rejection;
+    - rule-based interview prep generated by the worker;
+    - a cover letter failing cleanly without an LLM;
+    - versions, editing, TXT/DOCX/PDF downloads, staleness after profile and job changes, and
+      deletion;
+    - the Redis-down path (503, draft marked `queue_unavailable`).
+
+    The API and worker logs were searched for names, contact details, notes, company names
+    and draft text: none were found.
+  - **Headless Chrome** at 1440, 1280, 1024, 768 and 390 px wide: the dashboard, new-application
+    form and workspace had no horizontal overflow and no console errors; keyboard tab navigation,
+    citations, downloads and review notices all worked.
+- **Not validated:**
+  - Docker Compose (Docker is not installed);
+  - a real LLM: AI drafting was tested with a fake provider only;
+  - a production deployment.
+- **Grounding is lexical.** It checks cited fact ids, skills, numbers, years and proper names
+  against your facts. It cannot judge whether a sentence describes a fact fairly, so a
+  sentence that overstates a cited fact in ordinary words can pass. Always review a draft
+  before using it.
+- **Skill recognition** uses the Phase 4 vocabulary. Ambiguous skills written in lower case
+  (for example "rust" or "go" in running text) are not recognised as skills.
+- **Without an LLM** only interview preparation works (rule-based). Cover letters and outreach
+  messages need `LLM_PROVIDER`.
+- **Tracking from a pasted ATS check** opens the new-application form with the resume and ATS
+  analysis linked, but the description must be pasted again: the ATS API does not return a
+  pasted description's text.
+- **When Redis is down**, requesting a draft takes about 9 seconds (broker connection retries)
+  before the 503.
+- **Stalled drafts** (for example after a worker crash) are not re-queued automatically. They
+  are reported as stalled after about 25 minutes with the defaults and can be retried by hand.
+- **Dashboard filters** are not kept in the URL, so they reset on reload.
+- **No board view:** there is no Kanban board; status is changed from the workspace.
+- **Rate limits** are kept in memory per API process (see Deployment guidance).
+- **PDF exports** use PyMuPDF's built-in fonts, so characters outside Latin scripts may not
+  render. DOCX and TXT exports keep all characters.
+- **Placeholders** such as `[number]` must be filled in by you. A draft that contains them is
+  marked as needing input but can still be downloaded.
 
 ## Known limitations (Phase 6)
 
@@ -997,10 +1308,11 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 - [x] **Phase 4:** Job ingestion from permitted sources (Adzuna, Jooble, Greenhouse, Lever) with deduplication, a searchable jobs page, job details, and manual job input
 - [x] **Phase 5:** Local embeddings, pgvector retrieval, and explainable job match scoring with a matches dashboard
 - [x] **Phase 6:** ATS resume analyzer with explained compatibility estimates, suggestions, history and PDF reports
-- [ ] **Phase 7:** LangGraph resume optimizer with factual validation and PDF/DOCX export
-- [ ] **Phase 8:** Application email drafting (user-initiated only) and application tracker
-- [ ] **Phase 9:** Frontend application (landing, auth, dashboard, and all product pages)
-- [ ] **Phase 10:** Evaluation (Precision@5), deployment guides, and production hardening
+- [x] **Phase 7:** AI application copilot: application tracker with status history, fact-grounded cover letters, LinkedIn and email outreach drafts, interview preparation, versioned and editable drafts with TXT/DOCX/PDF export, and the application workspace
+- [ ] **Phase 8 (planned):** Resume optimizer: tailored resume suggestions for a job with factual validation against the profile, and a PDF/DOCX workflow
+- [ ] **Later:** Landing page and remaining product polish; evaluation (Precision@5); deployment guides and production hardening (Redis-backed rate limits, Docker Compose validation)
+
+Each phase from 2 onward shipped its own frontend pages, so there is no separate frontend phase.
 
 ## Responsible-use notes
 
@@ -1008,4 +1320,6 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
 - ATS scores are independent compatibility estimates. They do not represent any company's internal ATS scoring and do not guarantee an interview.
 - Suggestions never ask you to add skills, results or dates you do not have; anything that would add new claims is marked for your verification.
 - Job data comes only from permitted APIs or public job boards. No unauthorized scraping.
-- Emails are never sent automatically. Users review and send them.
+- CareerPilot never submits applications and never sends emails, LinkedIn messages or any other message. Cover letters and outreach messages are drafts: you review, edit and send them yourself.
+- Drafts may only state what your verified profile shows. Statements the facts do not support are removed, and gaps are offered as questions to prepare for, never as claims. Check every draft before using it.
+- Recipient names, your contact details and your notes are never sent to an AI provider.

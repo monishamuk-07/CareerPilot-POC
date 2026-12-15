@@ -165,3 +165,19 @@ describe("AtsDetailView", () => {
     expect(within(breakdown).getByText("Not assessed")).toBeTruthy();
   });
 });
+
+describe("AtsDetailView track application entry point", () => {
+  it("tracks the analysed saved job, linking the resume and analysis", async () => {
+    mocked.getAnalysis.mockResolvedValue(detail({ source_type: "job", job_id: "job-3" }));
+    render(<AtsDetailView />);
+    expect(await screen.findByRole("button", { name: /Track application/ })).toBeTruthy();
+  });
+
+  it("sends a pasted-description analysis to the new application form", async () => {
+    mocked.getAnalysis.mockResolvedValue(detail());
+    render(<AtsDetailView />);
+    expect((await screen.findByRole("link", { name: /Track application/ })).getAttribute("href")).toBe(
+      "/applications/new?resume=resume-1&ats=analysis-1",
+    );
+  });
+});

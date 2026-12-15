@@ -69,3 +69,38 @@ def test_ats_task_failures_never_log_exception_messages(monkeypatch, caplog) -> 
     assert result.successful() and result.result == "failed"
     assert "error=ValueError" in caplog.text
     assert "Secret Corp" not in caplog.text and "jane@example.com" not in caplog.text
+
+
+def test_copilot_task_is_registered_with_limits_and_retries() -> None:
+    task = celery_app.tasks["careerpilot.copilot.generate"]
+    assert task.acks_late and task.reject_on_worker_lost and task.max_retries >= 0
+    assert task.soft_time_limit and task.time_limit > task.soft_time_limit
+
+
+def test_copilot_task_rejects_an_invalid_id() -> None:
+    task = celery_app.tasks["careerpilot.copilot.generate"]
+    result = task.apply(kwargs={"document_id": "not-a-uuid"})
+    assert result.successful() and result.result == "invalid"
+
+
+def test_copilot_task_failures_never_log_exception_messages(monkeypatch, caplog) -> None:  # type: ignore[no-untyped-def]
+    """Exception messages can contain profile, job or draft text; only the type and location are logged."""
+    import logging
+
+    from app.services import copilot_runner, copilot_runtime
+
+    class ExplodingRunner:
+        def __init__(self, _runtime: object) -> None:
+            pass
+
+        def process(self, *_args: object, **_kwargs: object) -> None:
+            raise ValueError("Dear Jordan, I led ML at Secret Corp. priya@example.com")
+
+    monkeypatch.setattr(copilot_runner, "CopilotRunner", ExplodingRunner)
+    monkeypatch.setattr(copilot_runtime, "get_copilot_runtime", lambda: None)
+    task = celery_app.tasks["careerpilot.copilot.generate"]
+    with caplog.at_level(logging.DEBUG):
+        result = task.apply(kwargs={"document_id": "00000000-0000-0000-0000-000000000001"})
+    assert result.successful() and result.result == "failed"
+    assert "error=ValueError" in caplog.text
+    assert "Secret Corp" not in caplog.text and "priya@example.com" not in caplog.text
