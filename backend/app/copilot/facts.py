@@ -143,8 +143,8 @@ def build_facts(profile: ProfileRead) -> CandidateFacts:
     return facts_from_data(
         data,
         total_years=experience.years if experience is not None else None,
-        review_required=review_required,
-        source_resume=source_resume,
+        review_required=profile.review_required,
+        source_resume=profile.source_resume.original_filename if profile.source_resume is not None else None,
     )
 
 
