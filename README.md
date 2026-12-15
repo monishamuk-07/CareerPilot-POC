@@ -238,7 +238,7 @@ The suite has three kinds of tests:
 | Kind | Files | Needs |
 |---|---|---|
 | Unit | `test_config.py`, `test_security.py`, `test_workers.py`, `test_health.py`, `test_resume_parsing.py`, `test_llm_providers.py`, `test_ai_extraction.py`, `test_storage.py`, `test_job_sources.py`, `test_job_normalization.py`, `test_matching_scoring.py`, `test_embeddings.py`, `test_ats_scoring.py`, `test_ats_jd_analysis.py`, `test_ats_structure_and_suggestions.py`, `test_ats_scenarios.py` (realistic AI/ML, backend, data, frontend and unrelated examples) | Nothing |
-| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_ats_api.py`, `test_ats_ai_privacy.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
+| API and pipeline | `test_auth_api.py`, `test_users_api.py`, `test_resume_api.py`, `test_profiles_api.py`, `test_resume_processing.py`, `test_job_ingestion.py`, `test_jobs_api.py`, `test_matching_pipeline.py`, `test_matches_api.py`, `test_ats_api.py`, `test_ats_ai_privacy.py`, `test_ats_redaction.py`, `test_migrations.py` (SQLite part) | Nothing by default. They run against **in-memory SQLite**. |
 | PostgreSQL integration (`-m integration`) | `test_health.py`, `test_migrations.py`, `test_matching_pipeline.py` (pgvector search), `test_ats_postgres.py` (ATS constraints, JSONB, cascades, rollback, 0005 ↔ 0006) | A live PostgreSQL with pgvector |
 
 No test calls a real LLM or needs Redis. LLM answers come from a fake provider
@@ -683,8 +683,8 @@ ats_analyses row (queued) ──► Celery task careerpilot.ats.analyze (or inli
    │
    ├─ job description analysis: rules first (Phase 4 section splitter and skill vocabulary)
    │     └─ optional AI enrichment: every added term must be quoted from the description
-   ├─ resume facts: extracted text + the Phase 3 structured extraction (contact details redacted
-   │     before anything is sent to an LLM)
+   ├─ resume facts: extracted text + the Phase 3 structured extraction (contact details, name
+   │     and handles redacted before anything is sent to an LLM)
    ├─ structure checks (text-level only)
    ├─ deterministic score (no LLM involved)
    ├─ rule-based suggestions
@@ -694,7 +694,7 @@ ats_score_components, ats_keyword_results, ats_structure_checks, ats_recommendat
 ```
 
 Code: `app/ats/` (description analysis, resume facts, structure checks, scoring, suggestions,
-AI step, PDF report), `app/services/ats_runner.py` (background processing),
+AI step, identity redaction, PDF report), `app/services/ats_runner.py` (background processing),
 `app/services/ats_service.py` (requests, history, staleness, retry), `app/api/routes/ats.py`.
 Frontend: `/ats` (new analysis and history) and `/ats/[analysisId]` (report).
 
@@ -755,8 +755,13 @@ When an LLM is configured, two optional steps run, each validated with Pydantic:
 
 The AI never sees your contact details: they are redacted, and your name is replaced with
 `[NAME]` in any capitalisation, including each part of it on its own ("Priya", "RAMAN"). Name
-parts are not replaced in lower case, so a name that is also a word ("Will") does not erase
-text. The job description is sent to the enrichment step on its own, without the resume. The AI
+parts on their own are not replaced in lower case, so a name that is also a word ("Will") does
+not erase text. Usernames and handles are replaced with `[HANDLE]` (`app/ats/redaction.py`):
+parts of your name joined in any case by `.`, `_`, `-` or nothing (`priya.raman`, `PRIYA_RAMAN`,
+`priyaraman`, `p.raman`, `priya97`), `@handles` (common code annotations such as `@Override` and
+package scopes such as `@angular/core` are kept), and a single handle after a profile label
+(`GitHub: priyaraman`). Skills, project names and other technical identifiers are kept. The
+job description is sent to the enrichment step on its own, without the resume. The AI
 never changes the score. If the LLM fails or times out, the analysis still succeeds with
 rule-based suggestions, and the failure is recorded (`ai.status`).
 
@@ -903,8 +908,11 @@ When testing state-changing endpoints in Swagger UI, sign in first, then copy th
   a real LLM (the AI steps were tested with a fake provider only).
 - Years of experience are total dated experience once any role relates to the job, not experience
   in that field. Alternatives are recognised only for vocabulary skills joined by "or".
-- Name replacement does not cover lower-case handles without an @ (for example `priya.raman`)
-  or nicknames that differ from the extracted name.
+- Identity redaction is pattern-based. It does not cover nicknames or handles unrelated to the
+  extracted name unless they are written with `@` or after a profile label, a lone lower-case
+  name part ("priya led the demo"), or handles when the extraction has no name (only `@` and
+  labelled handles are then removed). An `@` word that matches a listed code annotation (for
+  example `@Service`) is kept even if it is a personal handle.
 - The estimate is CareerPilot's own model of text coverage. Employers' systems are configured
   differently, and many rank or filter in ways that cannot be observed.
 - Only extracted text is analysed. Visual layout (columns, tables, text boxes, images, headers

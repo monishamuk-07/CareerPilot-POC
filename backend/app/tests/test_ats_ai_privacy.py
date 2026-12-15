@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.ats.ai import replace_name
+from app.ats.redaction import replace_name
 from app.llm.base import LLMProviderError, LLMTimeoutError
 from app.models.user import User
 from app.tests.ats_factories import profile_data, store_resume

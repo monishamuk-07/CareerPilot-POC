@@ -10,8 +10,9 @@ Two independent steps, both using the existing provider abstraction (``app.llm``
    Only the job description is sent; no resume data.
 
 2. **Improvement suggestions.** The model receives the resume text with the
-   header (name, contact lines) removed and any remaining contact details
-   redacted, plus the job's requirements. Each suggestion is validated and then
+   header (name, contact lines) removed, any remaining contact details
+   redacted, and the name and personal handles replaced by placeholders
+   (``app.ats.redaction``), plus the job's requirements. Each suggestion is validated and then
    checked against the resume:
    - quoted "current content" must exist in the resume, or it is dropped;
    - a suggestion with a number that is not in the resume is dropped (no
@@ -35,6 +36,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from app.ats.jd_analysis import classify_lines, text_blocks
+from app.ats.redaction import redact_identity
 from app.ats.resume_facts import HEADER, ResumeFacts
 from app.ats.schemas import DomainTerm, JDRequirements, LLMJDEnrichment, LLMSuggestions, Recommendation
 from app.ats.scoring import AtsResult
@@ -232,25 +234,7 @@ def prompt_resume_text(facts: ResumeFacts, max_chars: int) -> str:
         text = facts.text
     text = redact_contact_details(text)
     name = facts.data.personal.full_name if facts.data is not None else None
-    return replace_name(text, name)[:max_chars]
-
-
-def replace_name(text: str, name: str | None) -> str:
-    """Replace the candidate's name with [NAME]: the full name in any case, then each part of it.
-
-    Parts are matched as whole words as written or in capitals ("Priya", "PRIYA"), not in lower case, so a
-    name that is also a common word ("Will", "Rose") does not erase ordinary text.
-    """
-    if not name or not name.strip():
-        return text
-    full = r"\s+".join(re.escape(part) for part in name.split())
-    text = re.sub(rf"(?<!\w){full}(?!\w)", "[NAME]", text, flags=re.I)
-    for part in sorted({part.strip(".,") for part in name.split()}, key=len, reverse=True):
-        if len(part) < 2:
-            continue
-        forms = "|".join(re.escape(form) for form in dict.fromkeys([part, part.upper(), part.capitalize()]))
-        text = re.sub(rf"(?<!\w)(?:{forms})(?:'s|’s)?(?!\w)", "[NAME]", text)
-    return text
+    return redact_identity(text, name)[:max_chars]
 
 
 def merge_enrichment(jd: JDRequirements, answer: LLMJDEnrichment, jd_text: str) -> tuple[JDRequirements, int, int]:
@@ -352,7 +336,7 @@ def _new_terms(suggestion: str, resume_text: str, jd: JDRequirements) -> list[st
 
     terms = [term.term for term in jd.domain_terms if re.search(
         rf"(?<![\w]){re.escape(term.term)}(?![\w])", suggestion, re.I)]
-    terms += _NAMED_TERM.findall(suggestion.replace("[NAME]", ""))
+    terms += _NAMED_TERM.findall(suggestion.replace("[NAME]", "").replace("[HANDLE]", ""))
     return [term for term in dict.fromkeys(terms) if absent(term)]
 
 
