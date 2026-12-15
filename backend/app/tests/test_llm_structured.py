@@ -72,3 +72,10 @@ def test_logs_never_contain_prompts_or_answers(caplog: pytest.LogCaptureFixture)
     with pytest.raises(StructuredOutputError):
         _llm(FakeLLMProvider("SECRET answer", "SECRET answer", "SECRET answer")).ask(MESSAGES, Answer)  # type: ignore[arg-type]
     assert caplog.records and all("SECRET" not in record.getMessage() for record in caplog.records)
+
+
+def test_answers_rejected_by_the_check_fail_as_ungrounded() -> None:
+    provider = FakeLLMProvider({"value": -1}, {"value": -2})
+    with pytest.raises(StructuredOutputError) as error:
+        _llm(provider, attempts=2).ask(MESSAGES, Answer, check=lambda a: "negative")  # type: ignore[arg-type]
+    assert error.value.code == "llm_ungrounded"

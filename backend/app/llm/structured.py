@@ -25,7 +25,11 @@ MAX_BACKOFF_SECONDS = 10.0
 
 
 class StructuredOutputError(Exception):
-    """No valid answer after every attempt. ``code`` is llm_timeout, llm_unavailable or llm_invalid_output."""
+    """No valid answer after every attempt.
+
+    ``code`` is llm_timeout, llm_unavailable, llm_invalid_output (not schema-valid JSON) or llm_ungrounded
+    (schema-valid, but rejected by the caller's ``check`` on the last attempt).
+    """
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -88,12 +92,13 @@ class StructuredLLM:
                 continue
             try:
                 answer = schema.model_validate(parse_model_json(raw))
-                issues = check(answer) if check else None
             except (InvalidModelOutput, ValidationError) as exc:
-                issues = validation_issues(exc)
-            if issues is None:
-                return answer
-            code = "llm_invalid_output"
+                issues, code = validation_issues(exc), "llm_invalid_output"
+            else:
+                issues = check(answer) if check else None
+                if issues is None:
+                    return answer
+                code = "llm_ungrounded"
             logger.warning("%s attempt %s/%s returned invalid output", self._label, attempt, self._max_attempts)
             messages = [
                 *messages[:2],
