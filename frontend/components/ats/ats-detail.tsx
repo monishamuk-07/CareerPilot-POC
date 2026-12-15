@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
+import { TrackApplicationButton, TrackPastedLink } from "@/components/applications/track-application-button";
 import { AtsComponentBars, AtsLabelBadge, AtsScoreRing, AtsStatusBadge, OutdatedBadge } from "@/components/ats/ats-visuals";
 import { Alert } from "@/components/ui/alert";
 import { Button, buttonClasses } from "@/components/ui/button";
@@ -532,6 +533,11 @@ export function AtsDetailView() {
             )}
           </div>
           <div className="flex flex-wrap gap-2 sm:flex-col sm:items-stretch">
+            {analysis.job_id ? (
+              <TrackApplicationButton jobId={analysis.job_id} resumeId={analysis.resume_id} atsAnalysisId={analysis.id} />
+            ) : (
+              analysis.source_type === "custom" && <TrackPastedLink resumeId={analysis.resume_id} atsAnalysisId={analysis.id} />
+            )}
             {succeeded && (
               <a href={analysisReportUrl(analysis.id)} download className={buttonClasses("secondary", "h-9")}>
                 <Download className="size-4" aria-hidden />
