@@ -418,8 +418,8 @@ export function ApplicationWorkspace() {
 
       <ReviewNotice />
 
-      <div className="grid gap-5 lg:grid-cols-3">
-        <div className="space-y-5 lg:col-span-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        <div className="min-w-0 space-y-5 lg:col-span-2">
           <Section
             title="Overview"
             action={
@@ -452,7 +452,7 @@ export function ApplicationWorkspace() {
           </Section>
           <DocumentPanel applicationId={application.id} />
         </div>
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           <Section title="Status">
             <StatusChanger application={application} onChanged={update} />
           </Section>

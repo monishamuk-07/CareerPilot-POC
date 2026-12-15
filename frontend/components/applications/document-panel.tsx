@@ -460,7 +460,7 @@ function DraftView({
 
   const active = isDocumentActive(document.status);
   return (
-    <article aria-label={`${KIND_TEXT[document.kind].title}, version ${document.version}`} className="space-y-4">
+    <article aria-label={`${KIND_TEXT[document.kind].title}, version ${document.version}`} className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="font-semibold text-slate-900">Version {document.version}</span>
@@ -602,8 +602,8 @@ function KindPanel({ applicationId, kind }: { applicationId: string; kind: Docum
         <p className="text-sm text-slate-500">No drafts yet. Choose your options and write the first one.</p>
       )}
       {items.length > 0 && (
-        <div className="grid gap-5 lg:grid-cols-[12rem_1fr]">
-          <nav aria-label="Versions">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[12rem_1fr]">
+          <nav aria-label="Versions" className="min-w-0">
             <h4 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Versions</h4>
             <ul className="mt-2 flex gap-1.5 overflow-x-auto lg:flex-col">
               {items.map((item) => (
@@ -675,7 +675,7 @@ export function DocumentPanel({ applicationId }: { applicationId: string }) {
         Written only from the verified facts in your career profile. Your name, contact details, the recipient&apos;s name
         and your notes are never sent to the AI.
       </p>
-      <div role="tablist" aria-label="Draft type" onKeyDown={onKeyDown} className="mt-4 flex gap-1 overflow-x-auto border-b border-slate-200">
+      <div role="tablist" aria-label="Draft type" onKeyDown={onKeyDown} className="mt-4 flex gap-1 overflow-x-auto overflow-y-hidden border-b border-slate-200">
         {KINDS.map((value, index) => (
           <button
             key={value}
